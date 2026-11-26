@@ -327,9 +327,10 @@ module.exports = function publicRoutes(app) {
 
   function bookingPublic(bk, et, business, host) {
     const start = Date.parse(bk.start_utc), end = Date.parse(bk.end_utc);
-    const summary = `${et?.name || 'Call'} with ${business.name}`;
+    const noun = BK.nounOf(et);
+    const summary = `${et?.name || noun.charAt(0).toUpperCase() + noun.slice(1)} with ${business.name}`;
     return { token: bk.token, status: bk.status, start: bk.start_utc, end: bk.end_utc, timezone: bk.invitee_tz, name: bk.name, email: bk.email, location: bk.location,
-      host: host?.name, event_name: et?.name, duration_min: et?.duration_min, cancel_reason: bk.cancel_reason,
+      host: host?.name, event_name: et?.name, noun, duration_min: et?.duration_min, cancel_reason: bk.cancel_reason,
       guests: BK.guestsOf(bk), guests_allowed: BK.guestsAllowed(et), guest_label: et?.kind === 'session' ? (et.settings?.session?.guest_label || 'Invite someone to this session') : (et?.settings?.guest_label || ''), max_guests: BK.MAX_GUESTS, is_past: start < Date.now(),
       google_link: googleCalendarLink({ start, end, summary, location: bk.location, description: B.linkFor(business, `/booking/${bk.token}`) }), ics_url: `/api/public/bookings/${bk.token}/ics` };
   }

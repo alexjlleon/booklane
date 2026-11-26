@@ -242,7 +242,7 @@
 
   function nav(step) {
     const back = prevIndex(st.i) >= 0 && S.show_back !== false ? `<button type="button" class="btn btn-link" data-back>${icons.left} ${esc(S.back_label || 'Back')}</button>` : '';
-    const label = isLast() ? esc((et.settings || {}).book_button || 'Book my call') : esc(step.type === 'availability' ? (step.cta || 'Set up a call') : (S.continue_label || 'Continue'));
+    const label = isLast() ? esc((et.settings || {}).book_button || `Book my ${(et.settings || {}).noun || 'call'}`) : esc(step.type === 'availability' ? (step.cta || 'Set up a call') : (S.continue_label || 'Continue'));
     return `<div class="step-nav"><div class="nav-left">${back}<span class="save-state ${st.saveState}">${st.saveState === 'saved' ? 'Progress saved' : ''}</span></div>
       <button type="button" class="btn btn-primary btn-lg f-next" data-next ${st.busy ? 'disabled' : ''}>${st.busy ? '<span class="spinner"></span>' : ''}${label} ${isLast() || st.busy ? '' : icons.right}</button></div>`;
   }

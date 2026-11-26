@@ -2962,7 +2962,33 @@ test('each booking page can word its final button, and clearing it goes back to 
   assert.equal(stored().book_button.length, 40);
   await set('');
   assert.equal(stored().book_button, '');
-  assert.match(fs.readFileSync(path.join(__dirname, '../public/js/booking.js'), 'utf8'), /esc\(\(et\.settings \|\| \{\}\)\.book_button \|\| 'Book my call'\)/);
+  assert.match(fs.readFileSync(path.join(__dirname, '../public/js/booking.js'), 'utf8'), /book_button \|\| `Book my \$\{\(et\.settings \|\| \{\}\)\.noun \|\| 'call'\}`/);
+});
+
+test('each booking page can name its meeting, and the customer page and merge field use it', async () => {
+  const bk = db.get("SELECT b.* FROM bookings b JOIN event_types e ON e.id = b.event_type_id WHERE e.kind = 'call' AND e.business_id = (SELECT id FROM businesses WHERE slug = ?) LIMIT 1", bizSlug);
+  assert.ok(bk, 'a call booking exists from earlier tests');
+  const et = db.get('SELECT * FROM event_types WHERE id = ?', bk.event_type_id);
+  const set = (v) => req('PATCH', `/api/admin/event-types/${et.id}`, { noun: v }, { cookie: ownerCookie });
+  const stored = () => db.json(db.get('SELECT settings FROM event_types WHERE id = ?', et.id).settings, {});
+  const BKS = require('../src/services/bookings');
+  const view = async () => { const p = await req('GET', `/booking/${bk.token}`); return typeof p.data === 'string' ? p.data : ''; };
+  assert.match(await view(), /"noun":"call"/);
+  assert.equal((await set('  Venue <b>Tour</b>!  ')).status, 200);
+  assert.equal(stored().noun, 'venue btourb');
+  await set('Tour');
+  assert.equal(stored().noun, 'tour');
+  assert.match(await view(), /"noun":"tour"/);
+  assert.equal(BKS.nounOf(BKS.hydrateEt(db.get('SELECT * FROM event_types WHERE id = ?', et.id))), 'tour');
+  assert.equal(BKS.nounOf({ kind: 'session', settings: {} }), 'session');
+  assert.equal(BKS.nounOf(null), 'call');
+  await set('x'.repeat(40));
+  assert.equal(stored().noun.length, 24);
+  await set('');
+  assert.equal(stored().noun, '');
+  assert.match(await view(), /"noun":"call"/);
+  const manage = fs.readFileSync(path.join(__dirname, '../public/js/manage.js'), 'utf8');
+  assert.ok(!/this call|upcoming call|Cancel call|your call/.test(manage), 'manage.js has no fixed "call" wording left');
 });
 
 test('each booking page can word its guest invite heading, and sessions say session', async () => {

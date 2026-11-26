@@ -80,7 +80,8 @@
                 <button type="button" class="btn btn-ghost btn-sm" data-add-place>+ Another way</button></div>
               <div id="place-list" class="stack" style="gap:8px"></div>
             </div>
-            ${A.field('Final button text', `<input class="input" data-bind="book_button" maxlength="40" value="${esc((et.settings && et.settings.book_button) || '')}" placeholder="Book my call">`, 'What the button says on the last step, like Book my consultation or Reserve my spot. Leave it empty for Book my call.')}
+            ${A.field('Final button text', `<input class="input" data-bind="book_button" maxlength="40" value="${esc((et.settings && et.settings.book_button) || '')}" placeholder="Book my call">`, 'What the button says on the last step, like Book my consultation or Reserve my spot. Leave it empty for Book my call (or Book my tour, if you name the meeting below).')}
+            ${A.field('What to call this meeting', `<input class="input" data-bind="noun" maxlength="24" value="${esc((et.settings && et.settings.noun) || '')}" placeholder="call">`, 'One or two words, like tour, consultation or tasting. Customers see it on their booking page and in emails: Your upcoming tour, Cancel this tour. Leave it empty and a page named Tour, Consultation or Tasting uses that word; anything else says call. In your own messages, the merge field {{meeting}} fills it in.')}
             ${A.toggle('active', et.active, 'Page is live')}
             ${A.toggle('allow_guests', !(et.settings && et.settings.allow_guests === false), 'Let customers invite guests')}
             ${A.field('Guest invite heading', `<input class="input" data-bind="guest_label" maxlength="60" value="${esc((et.settings && et.settings.guest_label) || '')}" placeholder="Invite someone to this call">`, 'Shown above the guest box on the customer\'s booking page, like Invite someone to your consultation. Leave it empty for Invite someone to this call.')}

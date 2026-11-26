@@ -49,6 +49,12 @@ const guestsOf = (b) => db.json(b.guests, []);
 // On unless a booking page has switched it off.
 const guestsAllowed = (et) => et?.settings?.allow_guests !== false;
 
+// What the customer is told this booking is: the page's own word, else one read from
+// its name ("Tour ..." is a tour), else "call". One rule, shared with the {{meeting}} merge field. Always lower case; cap() is for the start of a sentence or a button.
+const nounOf = (et) => (et ? MSG.meetingNoun(et) : 'call');
+const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+const aAn = (s) => (/^[aeiou]/i.test(s) ? 'an ' : 'a ') + s;
+
 // The list after adding `list` to `existing`: lower-cased, no repeats, and never the customer.
 function mergeGuests(list, customerEmail, existing = []) {
   const own = String(customerEmail || '').trim().toLowerCase();
@@ -80,15 +86,16 @@ async function sendGuestEmails(kind, booking, recipients) {
   const tz = b.invitee_tz || business.timezone;
   const start = Date.parse(b.start_utc), end = Date.parse(b.end_utc);
   const when = T.formatDateTime(start, tz);
-  const summary = `${et?.name || 'Call'} with ${business.name}`;
+  const noun = nounOf(et);
+  const summary = `${et?.name || cap(noun)} with ${business.name}`;
   const inviter = b.name || b.email;
   const off = kind === 'cancelled' || kind === 'removed';
   const copy = {
-    created: { subject: `You're invited: ${summary} on ${when}`, heading: `${inviter} invited you to a call` },
-    rescheduled: { subject: `Rescheduled: ${summary} on ${when}`, heading: 'This call was rescheduled' },
-    reassigned: { subject: `Update: ${summary} on ${when} is now with ${host?.name || 'a teammate'}`, heading: `This call is now with ${host?.name || 'a teammate'}` },
-    cancelled: { subject: `Cancelled: ${summary}`, heading: 'This call was cancelled' },
-    removed: { subject: `You're no longer on: ${summary}`, heading: `${inviter} removed you from this call` },
+    created: { subject: `You're invited: ${summary} on ${when}`, heading: `${inviter} invited you to ${aAn(noun)}` },
+    rescheduled: { subject: `Rescheduled: ${summary} on ${when}`, heading: `This ${noun} was rescheduled` },
+    reassigned: { subject: `Update: ${summary} on ${when} is now with ${host?.name || 'a teammate'}`, heading: `This ${noun} is now with ${host?.name || 'a teammate'}` },
+    cancelled: { subject: `Cancelled: ${summary}`, heading: `This ${noun} was cancelled` },
+    removed: { subject: `You're no longer on: ${summary}`, heading: `${inviter} removed you from this ${noun}` },
     reminder: { subject: `Reminder: ${summary}`, heading: 'See you soon!' },
   }[kind];
   // One message each, so a calendar app treats it as that person's own invite.
@@ -116,7 +123,8 @@ async function sendBookingEmails(kind, booking, { oldHost, notifyCustomer = true
   const start = Date.parse(b.start_utc), end = Date.parse(b.end_utc);
   const when = T.formatDateTime(start, tz);
   const manage = B.linkFor(business, `/booking/${b.token}`);
-  const summary = `${et?.name || 'Call'} with ${business.name}`;
+  const noun = nounOf(et);
+  const summary = `${et?.name || cap(noun)} with ${business.name}`;
   const answers = db.json(b.answers, {});
   const guests = guestsOf(b);
   const ics = buildIcs({ uid: bookingUid(b), start, end, summary, description: `Manage: ${manage}`, location: b.location,
@@ -127,8 +135,8 @@ async function sendBookingEmails(kind, booking, { oldHost, notifyCustomer = true
     const titles = { created: 'New call booked', rescheduled: 'Call moved', cancelled: 'Call cancelled', reassigned: `${oldHost?.name || 'A teammate'} passed you a call` };
     PUSH.notify([host.id], 'bookings', { title: titles[kind], body: `${b.name || 'Someone'} · ${et?.name || 'Call'} · ${short}`, url: kind === 'cancelled' ? '/app#/bookings' : `/app#/bookings?focus=${b.id}` });
   }
-  const headings = { created: `You're booked, ${esc((b.name || '').split(' ')[0])}!`, rescheduled: 'Your call was rescheduled', cancelled: 'Your call was cancelled',
-    reassigned: `Your call is now with ${esc(host?.name || 'a teammate')}` };
+  const headings = { created: `You're booked, ${esc((b.name || '').split(' ')[0])}!`, rescheduled: `Your ${esc(noun)} was rescheduled`, cancelled: `Your ${esc(noun)} was cancelled`,
+    reassigned: `Your ${esc(noun)} is now with ${esc(host?.name || 'a teammate')}` };
   if (kind !== 'reassigned' || notifyCustomer) await sendEmail({
     to: b.email, businessId: business.id, fromName: business.name, replyTo: host?.email || business.email,
     subject: kind === 'cancelled' ? `Cancelled: ${summary}` : kind === 'reassigned' ? `Update: ${summary} on ${when} is now with ${host?.name || 'a teammate'}` : kind === 'rescheduled' ? `Rescheduled: ${summary} on ${when}` : `Confirmed: ${summary} on ${when}`,
@@ -238,7 +246,7 @@ function bookingPayload(b) {
 
 async function cancelBooking(booking, reason, by = 'invitee') {
   if (booking.status !== 'confirmed') throw new HttpError(400, 'This booking is already cancelled');
-  if (by === 'invitee' && Date.parse(booking.start_utc) < Date.now()) throw new HttpError(400, 'This call already happened.');
+  if (by === 'invitee' && Date.parse(booking.start_utc) < Date.now()) throw new HttpError(400, 'This booking already happened.');
   db.run("UPDATE bookings SET status = 'cancelled', cancel_reason = ? WHERE id = ?", clampStr(reason, 500), booking.id);
   for (const ext of db.json(booking.external_events, [])) await calendars.deleteEvent(ext);
   const b = db.get('SELECT * FROM bookings WHERE id = ?', booking.id);
@@ -273,8 +281,8 @@ async function deleteBookings(businessId, ids) {
 async function rescheduleBooking(booking, startIso, tz) {
   if (booking.status !== 'confirmed') throw new HttpError(400, 'This booking was cancelled. Please book a new time.');
   const et = hydrateEt(db.get('SELECT * FROM event_types WHERE id = ?', booking.event_type_id));
-  if (!et) throw new HttpError(400, 'This call type is no longer available. Please book a new time.');
-  if (Date.parse(booking.start_utc) < Date.now()) throw new HttpError(400, 'This call already happened.');
+  if (!et) throw new HttpError(400, 'This booking page is no longer available. Please book a new time.');
+  if (Date.parse(booking.start_utc) < Date.now()) throw new HttpError(400, 'This booking already happened.');
   const startMs = Date.parse(startIso);
   if (!Number.isFinite(startMs)) throw new HttpError(400, 'Pick a valid time');
   const hosts = await S.availableHostsAt(et, startMs, { excludeBookingId: booking.id });
@@ -307,7 +315,7 @@ async function rescheduleBooking(booking, startIso, tz) {
 // and the customer is told who they will now be talking to (unless the person passing says not to).
 async function reassignBooking(booking, newHostId, { note, notifyCustomer = true, by } = {}) {
   if (booking.status !== 'confirmed') throw new HttpError(400, 'Only an upcoming call can be passed on.');
-  if (Date.parse(booking.start_utc) < Date.now()) throw new HttpError(400, 'This call already happened.');
+  if (Date.parse(booking.start_utc) < Date.now()) throw new HttpError(400, 'This booking already happened.');
   newHostId = Number(newHostId);
   if (newHostId === booking.host_user_id) throw new HttpError(400, 'That person already has this call.');
   const et = hydrateEt(db.get('SELECT * FROM event_types WHERE id = ?', booking.event_type_id));
@@ -341,7 +349,7 @@ async function reassignBooking(booking, newHostId, { note, notifyCustomer = true
 // Only a call that is still to come can have its guests changed.
 function assertGuestsEditable(booking) {
   if (booking.status !== 'confirmed') throw new HttpError(400, 'This booking was cancelled.');
-  if (Date.parse(booking.start_utc) < Date.now()) throw new HttpError(400, 'This call already happened.');
+  if (Date.parse(booking.start_utc) < Date.now()) throw new HttpError(400, 'This booking already happened.');
 }
 
 async function syncGuestsToCalendar(b) {
@@ -411,10 +419,10 @@ async function sendReminders() {
     if (handled.has(b.business_id)) continue;
     await sendEmail({
       to: b.email, businessId: business.id, fromName: business.name, replyTo: business.email,
-      subject: `Reminder: ${et?.name || 'your call'} with ${business.name}`,
+      subject: `Reminder: ${et?.name || `your ${nounOf(et)}`} with ${business.name}`,
       html: layout(business, { heading: 'See you soon!', body: rows([['When', T.formatDateTime(Date.parse(b.start_utc), b.invitee_tz || business.timezone)], ['Where', b.location]]), cta: { label: 'Reschedule or cancel', url: B.linkFor(business, `/booking/${b.token}`) } }),
     });
   }
 }
 
-module.exports = { createBooking, cancelBooking, deleteBookings, rescheduleBooking, reassignBooking, addGuests, removeGuest, guestsAllowed, guestsOf, MAX_GUESTS, sendReminders, hydrateEt, bookingPayload, bookingView, validateContact };
+module.exports = { createBooking, cancelBooking, deleteBookings, rescheduleBooking, reassignBooking, addGuests, removeGuest, guestsAllowed, guestsOf, nounOf, MAX_GUESTS, sendReminders, hydrateEt, bookingPayload, bookingView, validateContact };

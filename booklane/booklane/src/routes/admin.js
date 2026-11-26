@@ -810,11 +810,13 @@ module.exports = function adminRoutes(app) {
     };
     // Page-level display choices live in settings. Only what this save sends is changed, so a
     // screen that does not know about a setting never resets it.
-    if (b.show_progress !== undefined || b.allow_guests !== undefined || b.book_button !== undefined || b.guest_label !== undefined || b.style !== undefined) {
+    if (b.show_progress !== undefined || b.allow_guests !== undefined || b.book_button !== undefined || b.noun !== undefined || b.guest_label !== undefined || b.style !== undefined) {
       const settings = existing ? db.json(existing.settings, {}) : {};
       if (b.show_progress !== undefined) settings.show_progress = bool(b.show_progress);
       if (b.allow_guests !== undefined) settings.allow_guests = bool(b.allow_guests);
       if (b.book_button !== undefined) settings.book_button = clampStr(String(b.book_button || '').trim(), 40);
+      // What customers are told this booking is ("tour", "consultation"). Empty means "call".
+      if (b.noun !== undefined) settings.noun = clampStr(String(b.noun || '').replace(/[^\p{L}\p{N} '&-]/gu, '').replace(/\s+/g, ' ').trim().toLowerCase(), 24);
       if (b.guest_label !== undefined) settings.guest_label = clampStr(String(b.guest_label || '').trim(), 60);
       // The page's look. null goes back to the original booking-page look.
       if (b.style !== undefined) { if (b.style && typeof b.style === 'object') settings.style = FSTYLE.sanitizeStyle(b.style); else delete settings.style; }
