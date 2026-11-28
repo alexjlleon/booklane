@@ -7,6 +7,10 @@ const crypto = require('node:crypto');
 const API_HOST = 'api.twilio.com';
 
 const config = require('./config');
+const { baseUrl } = require('./util');
+
+// Twilio reports back here as each text is delivered, or is not (carrier filtering, a landline).
+const statusUrl = () => `${baseUrl()}/api/public/sms/status`;
 
 const sid = () => (config.get('TWILIO_ACCOUNT_SID') || '').trim();
 const authToken = () => (config.get('TWILIO_AUTH_TOKEN') || '').trim();
@@ -95,7 +99,7 @@ async function sendSms({ to, body, statusCallback }) {
   if (!number) throw new SmsError('That does not look like a mobile number.', { code: 'bad_number' });
   const text = String(body || '').trim();
   if (!text) throw new SmsError('The message is empty.', { code: 'empty' });
-  const params = { To: number, Body: text.slice(0, 1600), StatusCallback: statusCallback || undefined };
+  const params = { To: number, Body: text.slice(0, 1600), StatusCallback: statusCallback || (/^https:/.test(statusUrl()) ? statusUrl() : undefined) };
   // A Messaging Service handles number pools and 10DLC registration, so prefer it when present.
   if (messagingService()) params.MessagingServiceSid = messagingService();
   else params.From = fromNumber();
@@ -130,8 +134,11 @@ const keywordOf = (body) => {
   return null;
 };
 
+/** Where one text stands now: { status, error_code, error_message }. */
+const fetchMessage = (messageSid) => request(`/2010-04-01/Accounts/${encodeURIComponent(sid())}/Messages/${encodeURIComponent(messageSid)}.json`, null, { method: 'GET' });
+
 /** Read-only calls used by the connection check. */
 const account = () => request(`/2010-04-01/Accounts/${encodeURIComponent(sid())}.json`, null, { method: 'GET' });
 const lookupNumber = (number) => request(`/2010-04-01/Accounts/${encodeURIComponent(sid())}/IncomingPhoneNumbers.json?PhoneNumber=${encodeURIComponent(number)}`, null, { method: 'GET' });
 
-module.exports = { SmsError, configured, sendSms, normalizeNumber, segmentInfo, verifyWebhook, keywordOf, fromNumber, messagingService, accountSid: sid, account, lookupNumber };
+module.exports = { SmsError, configured, sendSms, normalizeNumber, segmentInfo, verifyWebhook, keywordOf, fromNumber, messagingService, accountSid: sid, account, lookupNumber, fetchMessage, statusUrl };

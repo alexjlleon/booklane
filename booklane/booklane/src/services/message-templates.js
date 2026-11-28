@@ -15,77 +15,81 @@
 const TEMPLATES = [
   {
     key: 'call-booked',
-    name: 'Looking forward to chatting (when booked)',
-    blurb: 'Goes out the moment someone books, so they know the call is set and who it is with.',
+    name: 'Looking forward to it (when booked)',
+    blurb: 'Goes out the moment someone books, so they know it is set, when, and who it is with.',
     trigger: 'booked', offset_min: 0,
-    subject: "You're booked, {{first_name|there}}! Talk to you {{weekday}}",
+    subject: "You're booked, {{first_name|there}}! Your {{meeting}} is {{weekday}} at {{time_tz}}",
     body_html: [
       'Hi {{first_name|there}},',
-      'Thanks for booking time with us. We are looking forward to chatting with you on {{when}}.',
-      'Where: {{location|We will send the details before the call.}}\nWith: {{host|our team}}',
-      'If something comes up, you can move or cancel the call with the button below.',
-      'Talk soon,\n{{sign_off}}',
+      'Thanks for booking with us. Your {{meeting}} with {{business_name}} is set for {{when}}.',
+      'Where: {{location|We will send the details beforehand.}}\nWith: {{host|our team}}',
+      '{{phone_note}}',
+      'If something comes up, you can move or cancel it with the button below.',
+      'See you then,\n{{sign_off}}',
     ].join('\n\n'),
-    sms_body: "Hi {{first_name|there}}, you're booked with {{business_name}} for {{weekday}} at {{time}}. We look forward to chatting with you! Need to change it? {{manage_url}} - {{from_name}}. Reply STOP to opt out.",
+    sms_body: "Hi {{first_name|there}}, you're booked! Your {{meeting}} is {{weekday}} at {{time_tz}}. Need to change it? {{manage_url}} - {{from_name}}. Reply STOP to opt out.",
   },
   {
     key: 'call-3-days',
-    name: 'Call reminder, 3 days before',
-    blurb: 'An early heads-up, so there is time to move the call if the day no longer works.',
+    name: 'Reminder, 3 days before',
+    blurb: 'An early heads-up, so there is time to move it if the day no longer works.',
     trigger: 'before', offset_min: 3 * 1440,
-    subject: 'Coming up on {{weekday}}: your call with {{business_name}}',
+    subject: 'Coming up {{weekday}}: your {{meeting}} with {{business_name}}',
     body_html: [
       'Hi {{first_name|there}},',
-      'Just a heads-up that we have a call with you coming up on {{when}}.',
-      'Where: {{location|We will send the details before the call.}}\nWith: {{host|our team}}',
+      'Just a heads-up that your {{meeting}} with {{business_name}} is coming up on {{when}}.',
+      'Where: {{location|We will send the details beforehand.}}\nWith: {{host|our team}}',
       'If the day no longer works, you can pick a new time with the button below.',
-      'Talk soon,\n{{sign_off}}',
+      'See you then,\n{{sign_off}}',
     ].join('\n\n'),
-    sms_body: "Hi {{first_name|there}}, a heads-up: we are chatting with you {{weekday}} at {{time}}. Need a different time? {{manage_url}} - {{from_name}}. Reply STOP to opt out.",
+    sms_body: "Hi {{first_name|there}}, a heads-up: your {{meeting}} is {{weekday}} at {{time_tz}}. Need a different time? {{manage_url}} - {{from_name}}. Reply STOP to opt out.",
   },
   {
     key: 'call-1-day',
-    name: 'Call reminder, 1 day before',
+    name: 'Reminder, 1 day before',
     blurb: 'The classic day-before reminder.',
     trigger: 'before', offset_min: 1440,
-    subject: 'Talk to you tomorrow, {{first_name|there}}',
+    subject: 'Tomorrow at {{time_tz}}: your {{meeting}} with {{business_name}}',
     body_html: [
       'Hi {{first_name|there}},',
-      'A quick reminder that we are chatting with you tomorrow, {{when}}.',
-      'Where: {{location|We will send the details before the call.}}\nWith: {{host|our team}}',
-      'If you have questions you would like us to cover, just reply to this email and we will come ready.',
+      'A quick reminder that your {{meeting}} with {{business_name}} is tomorrow, {{when}}.',
+      'Where: {{location|We will send the details beforehand.}}\nWith: {{host|our team}}',
+      '{{phone_note}}',
+      'If you have questions you would like us to cover, just reply to this email and we will come ready. Need a different time? Use the button below.',
       'See you then,\n{{sign_off}}',
     ].join('\n\n'),
-    sms_body: "Hi {{first_name|there}}, reminder: our call is tomorrow at {{time}}. Need to change it? {{manage_url}} - {{from_name}}. Reply STOP to opt out.",
+    sms_body: "Hi {{first_name|there}}, reminder: your {{meeting}} is tomorrow at {{time_tz}}. Need to change it? {{manage_url}} - {{from_name}}. Reply STOP to opt out.",
   },
   {
     key: 'call-2-hours',
-    name: 'Call reminder, 2 hours before',
+    name: 'Reminder, 2 hours before',
     blurb: 'A same-day nudge, which is what cuts no-shows the most.',
     trigger: 'before', offset_min: 120,
-    subject: 'We are chatting with you today at {{time}}',
+    subject: 'Today at {{time_tz}}: your {{meeting}} with {{business_name}}',
     body_html: [
       'Hi {{first_name|there}},',
-      'Just a reminder that we are chatting with you today at {{time}} ({{timezone}}).',
+      'Just a reminder that your {{meeting}} with {{business_name}} is today at {{time_tz}}.',
       'Where: {{location|We will send the details shortly.}}\nWith: {{host|our team}}',
+      '{{phone_note}}',
       'Running late or need another time? Use the button below and we will make it work.',
-      'Talk soon,\n{{sign_off}}',
+      'See you soon,\n{{sign_off}}',
     ].join('\n\n'),
-    sms_body: "Hi {{first_name|there}}, we are chatting with you today at {{time}}. Talk soon! - {{from_name}}. Reply STOP to opt out.",
+    sms_body: "Hi {{first_name|there}}, your {{meeting}} is today at {{time_tz}}. {{pickup_note}} Can't make it? {{manage_url}} - {{from_name}}. Reply STOP to opt out.",
   },
   {
     key: 'call-15-min',
     name: 'Starting soon, 15 minutes before',
-    blurb: 'A last nudge right before the call, so they are ready when we reach out.',
+    blurb: 'A last nudge right before it starts, so they are ready.',
     trigger: 'before', offset_min: 15,
-    subject: 'We will be with you in 15 minutes',
+    subject: 'Starting in 15 minutes: your {{meeting}} with {{business_name}}',
     body_html: [
       'Hi {{first_name|there}},',
-      'We will be chatting with you in about 15 minutes, at {{time}}.',
+      'Your {{meeting}} with {{business_name}} starts in about 15 minutes, at {{time_tz}}.',
       'Where: {{location|We will reach out to you.}}',
-      'Talk in a few,\n{{sign_off}}',
+      '{{phone_note}}',
+      'See you in a few,\n{{sign_off}}',
     ].join('\n\n'),
-    sms_body: "Hi {{first_name|there}}, we will be chatting with you in about 15 minutes ({{time}}). Talk soon! - {{from_name}}. Reply STOP to opt out.",
+    sms_body: "Hi {{first_name|there}}, your {{meeting}} starts in about 15 minutes ({{time_tz}}). {{pickup_note}} - {{from_name}}. Reply STOP to opt out.",
   },
 
   // ---------------- They did not show up: get them back on the calendar, or offer a proposal by text.
@@ -207,17 +211,22 @@ const TEMPLATES = [
 
 // How the library is grouped on the Automations screen, in order.
 const GROUPS = [
-  { id: 'before', name: 'Before the call', desc: 'Reminders so they show up.' },
+  { id: 'before', name: 'Before the call or visit', desc: 'Reminders so they show up. The wording follows the booking page: a call, a tour, a consultation.' },
   { id: 'no_show', name: 'If they did not show up', desc: 'Starts when the call is marked a no-show: asks them to pick a new time, or to reply PROPOSAL for a proposal by text.' },
   { id: 'not_booked', name: 'If they showed up but have not booked yet', desc: 'Starts when the call is marked "not booked yet". Stops on its own if the call is later marked booked, or they book another call.' },
 ];
 
 const byKey = (key) => TEMPLATES.find((t) => t.key === key) || null;
 
-// Earlier wording of each template. A company's copy still exactly matching one of these was never
+// Earlier wording of each template (an entry with a subject lets an unedited subject update too). A company's copy still exactly matching one of these was never
 // edited, so it is upgraded to the current wording on boot (see refreshUntouchedCopies in messaging).
 const PREVIOUS = {
  "call-booked": [
+  {
+   "subject": "You're booked, {{first_name|there}}! Talk to you {{weekday}}",
+   "body_html": "Hi {{first_name|there}},\n\nThanks for booking time with us. We are looking forward to chatting with you on {{when}}.\n\nWhere: {{location|We will send the details before the call.}}\nWith: {{host|our team}}\n\nIf something comes up, you can move or cancel the call with the button below.\n\nTalk soon,\n{{sign_off}}",
+   "sms_body": "Hi {{first_name|there}}, you're booked with {{business_name}} for {{weekday}} at {{time}}. We look forward to chatting with you! Need to change it? {{manage_url}} - {{from_name}}. Reply STOP to opt out."
+  },
   {
    "body_html": "Hi {{first_name|there}},\n\nThanks for booking time with us. We are looking forward to chatting with you on {{when}}.\n\nWhere: {{location|We will send the details before the call.}}\nWith: {{host|our team}}\n\nIf something comes up, you can move or cancel the call with the button below.\n\nTalk soon,\n{{business_name}}",
    "sms_body": "Hi {{first_name|there}}, you're booked with {{business_name}} for {{weekday}} at {{time}}. We look forward to chatting with you! Need to change it? {{manage_url}} Reply STOP to opt out."
@@ -225,11 +234,21 @@ const PREVIOUS = {
  ],
  "call-3-days": [
   {
+   "subject": "Coming up on {{weekday}}: your call with {{business_name}}",
+   "body_html": "Hi {{first_name|there}},\n\nJust a heads-up that we have a call with you coming up on {{when}}.\n\nWhere: {{location|We will send the details before the call.}}\nWith: {{host|our team}}\n\nIf the day no longer works, you can pick a new time with the button below.\n\nTalk soon,\n{{sign_off}}",
+   "sms_body": "Hi {{first_name|there}}, a heads-up: we are chatting with you {{weekday}} at {{time}}. Need a different time? {{manage_url}} - {{from_name}}. Reply STOP to opt out."
+  },
+  {
    "body_html": "Hi {{first_name|there}},\n\nJust a heads-up that we have a call with you coming up on {{when}}.\n\nWhere: {{location|We will send the details before the call.}}\nWith: {{host|our team}}\n\nIf the day no longer works, you can pick a new time with the button below.\n\nTalk soon,\n{{business_name}}",
    "sms_body": "Hi {{first_name|there}}, a heads-up from {{business_name}}: we are chatting with you {{weekday}} at {{time}}. Need a different time? {{manage_url}} Reply STOP to opt out."
   }
  ],
  "call-1-day": [
+  {
+   "subject": "Talk to you tomorrow, {{first_name|there}}",
+   "body_html": "Hi {{first_name|there}},\n\nA quick reminder that we are chatting with you tomorrow, {{when}}.\n\nWhere: {{location|We will send the details before the call.}}\nWith: {{host|our team}}\n\nIf you have questions you would like us to cover, just reply to this email and we will come ready.\n\nSee you then,\n{{sign_off}}",
+   "sms_body": "Hi {{first_name|there}}, reminder: our call is tomorrow at {{time}}. Need to change it? {{manage_url}} - {{from_name}}. Reply STOP to opt out."
+  },
   {
    "body_html": "Hi {{first_name|there}},\n\nA quick reminder that we are chatting with you tomorrow, {{when}}.\n\nWhere: {{location|We will send the details before the call.}}\nWith: {{host|our team}}\n\nIf you have questions you would like us to cover, just reply to this email and we will come ready.\n\nSee you then,\n{{business_name}}",
    "sms_body": "Hi {{first_name|there}}, reminder: your call with {{business_name}} is tomorrow at {{time}}. Need to change it? {{manage_url}} Reply STOP to opt out."
@@ -237,11 +256,21 @@ const PREVIOUS = {
  ],
  "call-2-hours": [
   {
+   "subject": "We are chatting with you today at {{time}}",
+   "body_html": "Hi {{first_name|there}},\n\nJust a reminder that we are chatting with you today at {{time}} ({{timezone}}).\n\nWhere: {{location|We will send the details shortly.}}\nWith: {{host|our team}}\n\nRunning late or need another time? Use the button below and we will make it work.\n\nTalk soon,\n{{sign_off}}",
+   "sms_body": "Hi {{first_name|there}}, we are chatting with you today at {{time}}. Talk soon! - {{from_name}}. Reply STOP to opt out."
+  },
+  {
    "body_html": "Hi {{first_name|there}},\n\nJust a reminder that we are chatting with you today at {{time}} ({{timezone}}).\n\nWhere: {{location|We will send the details shortly.}}\nWith: {{host|our team}}\n\nRunning late or need another time? Use the button below and we will make it work.\n\nTalk soon,\n{{business_name}}",
    "sms_body": "Hi {{first_name|there}}, {{business_name}} here. We are chatting with you today at {{time}}. Talk soon! Reply STOP to opt out."
   }
  ],
  "call-15-min": [
+  {
+   "subject": "We will be with you in 15 minutes",
+   "body_html": "Hi {{first_name|there}},\n\nWe will be chatting with you in about 15 minutes, at {{time}}.\n\nWhere: {{location|We will reach out to you.}}\n\nTalk in a few,\n{{sign_off}}",
+   "sms_body": "Hi {{first_name|there}}, we will be chatting with you in about 15 minutes ({{time}}). Talk soon! - {{from_name}}. Reply STOP to opt out."
+  },
   {
    "body_html": "Hi {{first_name|there}},\n\nWe will be chatting with you in about 15 minutes, at {{time}}.\n\nWhere: {{location|We will reach out to you.}}\n\nTalk in a few,\n{{host|Our team}}\n{{business_name}}",
    "sms_body": "Hi {{first_name|there}}, we will be chatting with you in about 15 minutes ({{time}}). Talk soon! - {{business_name}}. Reply STOP to opt out."

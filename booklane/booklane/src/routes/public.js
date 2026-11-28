@@ -268,6 +268,19 @@ module.exports = function publicRoutes(app) {
     return { ok: true, ...CRM.markBooked(business, body) };
   });
 
+  // Twilio's delivery receipt for a text we sent: delivered, undelivered or failed, with a code.
+  app.post('/api/public/sms/status', (req, res) => {
+    const params = req.rawBody ? Object.fromEntries(new URLSearchParams(req.rawBody)) : {};
+    try {
+      sms.verifyWebhook(sms.statusUrl(), params, req.headers['x-twilio-signature']);
+    } catch (e) {
+      res.statusCode = 403;
+      return res.text('', 'text/plain');
+    }
+    try { MSG.recordSmsStatus({ sid: params.MessageSid, status: params.MessageStatus, errorCode: params.ErrorCode }); } catch (e) { console.error('[sms status]', e.message); }
+    return res.text('', 'text/plain');
+  });
+
   app.post('/api/public/sms/inbound', (req, res) => {
     const params = req.rawBody ? Object.fromEntries(new URLSearchParams(req.rawBody)) : {};
     try {
