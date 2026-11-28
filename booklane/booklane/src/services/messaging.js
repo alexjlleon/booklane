@@ -44,7 +44,11 @@ const VARIABLES = [
   ['date', 'Just the date, e.g. Saturday, October 3'],
   ['time', 'Just the time, e.g. 3:00 PM'],
   ['weekday', 'e.g. Saturday'],
+  ['time_tz', 'The time with its timezone, e.g. 3:00 PM CST'],
   ['timezone', 'Their timezone'],
+  ['meeting', 'What this is: call, tour, consultation or session'],
+  ['phone_note', 'A line asking them to keep their phone close (only when we are calling them)'],
+  ['pickup_note', 'The same, shorter, for texts (only when we are calling them)'],
   ['market', 'The calendar it is on, e.g. Houston'],
   ['location', 'Where it happens'],
   ['host', 'Who is running it'],
@@ -61,6 +65,45 @@ const VARIABLES = [
   ['business_email', 'Your email'],
   ['website', 'Your website'],
 ];
+
+/** "3:00 PM CST": a bare "3:00 PM" is ambiguous for anyone booking from another timezone. */
+function timeWithZone(ms, tz) {
+  return new Intl.DateTimeFormat('en-US', { timeZone: tz, hour: 'numeric', minute: '2-digit', timeZoneName: 'short' }).format(new Date(ms));
+}
+
+/**
+ * What to call the appointment in a message. A page can set its own word (settings.noun);
+ * otherwise a booking page named "Tour ..." is a tour, a session is a session, and the rest are calls.
+ */
+function meetingNoun(et) {
+  if (!et) return 'appointment';
+  const settings = typeof et.settings === 'string' ? db.json(et.settings, {}) : (et.settings || {});
+  const own = String(settings.noun || '').trim().toLowerCase();
+  if (own) return own.slice(0, 24);
+  if (et.kind === 'session') return 'session';
+  const name = String(et.name || '');
+  if (/\btours?\b/i.test(name)) return 'tour';
+  if (/\bconsult/i.test(name)) return 'consultation';
+  if (/\btasting\b/i.test(name)) return 'tasting';
+  return 'call';
+}
+
+// People screen calls from numbers they do not know, which reads to us as a no-show.
+const PICKUP_NOTE = 'Our call may show as an unknown number, so please pick up.';
+const PHONE_NOTE = 'Please keep your phone close. Our call may come from a number you have not saved, so please pick up.';
+
+/** "we will call you at 12142457818" reads as a typo; "(214) 245-7818" reads as their number. */
+function prettyLocation(location) {
+  const text = String(location || '');
+  if (!/^phone call/i.test(text.trim())) return text;   // addresses and meeting links are left exactly as written
+  return text.replace(/(?<!\d)(?:\+?1[\s.-]?)?\(?(\d{3})\)?[\s.-]?(\d{3})[\s.-]?(\d{4})(?!\d)/g, '($1) $2-$3');
+}
+
+/** A text, rendered. An empty merge field must not leave a double space behind. */
+function smsText(template, ctx) {
+  const r = render(template, ctx);
+  return { text: r.text.replace(/[ \t]{2,}/g, ' ').replace(/ +([.,!?])/g, '$1').trim(), unknown: r.unknown };
+}
 
 /** Everything a template can refer to, for one booking. */
 function contextFor(booking) {
@@ -93,6 +136,7 @@ function contextFor(booking) {
   const serviceList = [...services].filter(Boolean);
 
   const first = String(booking.name || '').trim().split(/\s+/)[0] || '';
+  const location = prettyLocation(booking.location);
   const person = host && !host.is_resource && String(host.name || '').trim() ? String(host.name).trim() : '';
   return {
     _booking: booking, _business: business, _et: et, _lead: lead, _services: serviceList,
@@ -107,10 +151,14 @@ function contextFor(booking) {
     when: T.formatDateTime(start, tz),
     date: T.formatDateTime(start, tz, { hour: undefined, minute: undefined, timeZoneName: undefined, year: undefined }),
     time: T.formatTime(start, tz),
+    time_tz: timeWithZone(start, tz),
     weekday: new Intl.DateTimeFormat('en-US', { timeZone: tz, weekday: 'long' }).format(new Date(start)),
     timezone: tz,
+    meeting: meetingNoun(et),
+    phone_note: /^phone call/i.test(location) ? PHONE_NOTE : '',
+    pickup_note: /^phone call/i.test(location) ? PICKUP_NOTE : '',
     market: cal ? cal.name : '',
-    location: booking.location || '',
+    location,
     host: host && !host.is_resource ? host.name : (cal ? cal.name : ''),
     // Signed by the person on the call now (a handed-off call signs as the new host), or by the
     // company alone when nobody is: market calendars like "Houston" are not people.
@@ -264,8 +312,15 @@ function cancelQueued(bookingId, reason = 'the booking was cancelled') {
   return db.run("UPDATE scheduled_messages SET status = 'cancelled', skip_reason = ? WHERE booking_id = ? AND status = 'queued'", clampStr(reason, 200), bookingId).changes;
 }
 
-/** A moved booking needs its before/after messages recomputed against the new time. */
+/**
+ * A moved booking needs its before/after messages recomputed against the new time. That includes
+ * reminders that already went out for the old time: the outbox key is automation + booking +
+ * channel, so a "1 day before" sent for Friday would otherwise block the one for the new Tuesday.
+ * What was sent stays on record in the email and text logs.
+ */
 function rescheduleQueued(booking) {
+  db.run(`DELETE FROM scheduled_messages WHERE booking_id = ?
+    AND automation_id IN (SELECT id FROM message_automations WHERE trigger IN ('before', 'after'))`, booking.id);
   cancelQueued(booking.id, 'the booking moved, so this was rescheduled');
   db.run("DELETE FROM scheduled_messages WHERE booking_id = ? AND status = 'cancelled' AND skip_reason LIKE 'the booking moved%'", booking.id);
   const out = { before: 0, after: 0 };
@@ -282,7 +337,7 @@ function emailHtml(business, a, ctx) {
   const body = render(a.body_html, ctx, { html: true }).text;
   // Written as plain paragraphs in the editor, wrapped in the branded shell on the way out.
   const looksLikeHtml = /<(p|div|table|ul|ol|h[1-6]|br)\b/i.test(body);
-  const inner = looksLikeHtml ? body : body.split(/\n{2,}/).map((p) => `<p style="margin:0 0 14px">${p.replace(/\n/g, '<br>')}</p>`).join('');
+  const inner = looksLikeHtml ? body : body.split(/\n{2,}/).filter((p) => p.trim()).map((p) => `<p style="margin:0 0 14px">${p.replace(/\n/g, '<br>')}</p>`).join('');
   return layout(business, { heading: render(a.subject || '', ctx, { html: true }).text, body: inner, cta: { label: 'View or change your booking', url: ctx.manage_url } });
 }
 
@@ -327,7 +382,7 @@ async function sendOne(msg) {
         db.run("UPDATE scheduled_messages SET status = 'skipped', skip_reason = ? WHERE id = ?", 'they replied STOP', msg.id);
         return 'skipped';
       }
-      const body = render(a.sms_body, ctx).text.trim();
+      const body = smsText(a.sms_body, ctx).text;
       if (!body) throw new Error('The text came out empty');
       const r = await sms.sendSms({ to: msg.to_addr, body });
       db.run('INSERT INTO sms_log (business_id, direction, to_addr, from_addr, body, status, provider_sid, segments) VALUES (?,?,?,?,?,?,?,?)',
@@ -380,7 +435,8 @@ function sampleContext(business) {
     first_name: 'Dana', last_name: 'Ruiz', full_name: 'Dana Ruiz', email: 'dana@example.com', phone: '(832) 555-1234',
     session: 'Engagement Session', duration: '90 minutes',
     when: T.formatDateTime(start, tz), date: T.formatDateTime(start, tz, { hour: undefined, minute: undefined, timeZoneName: undefined, year: undefined }),
-    time: T.formatTime(start, tz), weekday: new Intl.DateTimeFormat('en-US', { timeZone: tz, weekday: 'long' }).format(new Date(start)), timezone: tz,
+    time: T.formatTime(start, tz), time_tz: timeWithZone(start, tz), weekday: new Intl.DateTimeFormat('en-US', { timeZone: tz, weekday: 'long' }).format(new Date(start)), timezone: tz,
+    meeting: 'call', phone_note: '', pickup_note: '',
     market: 'Houston', location: 'Hermann Park, Houston', host: 'Jordan Lee', services: 'Photography, Photo Booth',
     host_first_name: 'Jordan', sign_off: `Jordan Lee\n${business.name}`, from_name: `Jordan at ${business.name}`,
     booking_number: 'WU-10432',
@@ -398,7 +454,7 @@ function preview(business, a, { bookingId } = {}) {
   const ctx = booking ? contextFor(booking) : sampleContext(business);
   const subject = render(auto.subject || '', ctx);
   const emailBody = auto.body_html ? render(auto.body_html, ctx, { html: true }) : { text: '', unknown: [] };
-  const smsBody = auto.sms_body ? render(auto.sms_body, ctx) : { text: '', unknown: [] };
+  const smsBody = auto.sms_body ? smsText(auto.sms_body, ctx) : { text: '', unknown: [] };
   const unknown = [...new Set([...subject.unknown, ...emailBody.unknown, ...smsBody.unknown])];
   const seg = sms.segmentInfo(smsBody.text);
   return {
@@ -439,7 +495,7 @@ async function sendTest(business, a, { to, channel }) {
     if (!B.canText(business)) throw new Error('Texting is not turned on for this company yet.');
     const number = sms.normalizeNumber(to);
     if (!number) throw new Error('Enter a mobile number to test with.');
-    const body = render(auto.sms_body, ctx).text.trim();
+    const body = smsText(auto.sms_body, ctx).text;
     if (!body) throw new Error('Write the text first.');
     const r = await sms.sendSms({ to: number, body });
     db.run('INSERT INTO sms_log (business_id, direction, to_addr, body, status, provider_sid, segments) VALUES (?,?,?,?,?,?,?)',
@@ -497,6 +553,89 @@ function handleInboundSms({ from, to, body, businessId, sid: providerSid }) {
   return { action: 'logged', number, keyword: word };
 }
 
+// ---------------------------------------------------------------- did the text arrive?
+//
+// "Sent" only means Twilio took it. Carriers drop texts from numbers that are not registered for
+// business texting (error 30034) or that they judge to be spam (30007), and nothing bounces back to
+// the customer or to us unless we ask. So Twilio is told to report each text's fate, and anything it
+// has not reported on is looked up.
+
+const SMS_FINAL = ['delivered', 'undelivered', 'failed', 'received', 'read'];
+const SMS_ERRORS = {
+  30003: 'the phone was off or out of reach', 30004: 'the number blocks these messages', 30005: 'the number does not exist',
+  30006: 'a landline, or a carrier that cannot take texts', 30007: 'the carrier filtered it as spam', 30008: 'the carrier gave no reason',
+  30032: 'the toll-free number is not verified', 30034: 'the sending number is not registered for business texting (A2P 10DLC)',
+  21610: 'they replied STOP to this number', 21614: 'not a mobile number', 21211: 'not a valid number',
+};
+const maskNumber = (n) => `...${String(n || '').replace(/\D/g, '').slice(-4)}`;
+
+/** One delivery report, from the webhook or from a lookup. Returns true when it changed anything. */
+function recordSmsStatus({ sid: providerSid, status, errorCode }) {
+  const row = providerSid ? db.get("SELECT id, status, to_addr FROM sms_log WHERE provider_sid = ? AND direction = 'out' ORDER BY id DESC LIMIT 1", String(providerSid)) : null;
+  const next = String(status || '').toLowerCase();
+  if (!row || !next) return false;
+  // Reports can arrive out of order; a final answer is never replaced by "sent".
+  if (SMS_FINAL.includes(row.status) && !SMS_FINAL.includes(next)) return false;
+  const code = errorCode ? String(errorCode) : null;
+  db.run("UPDATE sms_log SET status = ?, error_code = ?, error = COALESCE(?, error), status_at = datetime('now') WHERE id = ?",
+    next, code, code ? (SMS_ERRORS[code] || `Twilio error ${code}`) : null, row.id);
+  if (next !== row.status && (next === 'undelivered' || next === 'failed')) {
+    console.warn(`[sms] NOT delivered to ${maskNumber(row.to_addr)}: ${code ? `${code} ${SMS_ERRORS[code] || ''}` : next}`);
+  }
+  return next !== row.status;
+}
+
+/**
+ * Ask Twilio about texts it has not reported on. Called from the job loop. The first runs after
+ * this shipped also go back over the last two weeks, so the history is filled in.
+ */
+async function reconcileSmsStatuses({ limit = 25 } = {}) {
+  if (!sms.configured() || process.env.NODE_ENV === 'test') return { checked: 0, changed: 0 };
+  const rows = db.all(`SELECT id, provider_sid FROM sms_log
+    WHERE direction = 'out' AND provider_sid IS NOT NULL AND provider_sid LIKE 'SM%'
+      AND status NOT IN ('delivered', 'undelivered', 'failed')
+      AND ((status_at IS NULL AND created_at >= datetime('now', '-14 day')) OR (status_at < datetime('now', '-30 minute') AND created_at >= datetime('now', '-2 day')))
+    ORDER BY id DESC LIMIT ?`, int(limit, 25, 1, 100));
+  let changed = 0;
+  for (const r of rows) {
+    try {
+      const m = await sms.fetchMessage(r.provider_sid);
+      db.run("UPDATE sms_log SET status_at = datetime('now') WHERE id = ?", r.id);
+      if (recordSmsStatus({ sid: r.provider_sid, status: m.status, errorCode: m.error_code })) changed++;
+    } catch (e) {
+      db.run("UPDATE sms_log SET status_at = datetime('now') WHERE id = ?", r.id);
+    }
+  }
+  if (changed) logSmsHealth();
+  return { checked: rows.length, changed };
+}
+
+/** Texting at a glance, per company, for the last 14 days. No names or numbers. */
+function smsHealth() {
+  return db.all('SELECT id, name, access, suspended_at FROM businesses').map((b) => {
+    const by = (sql, ...args) => Object.fromEntries(db.all(sql, ...args).map((r) => [r.k || 'none', r.c]));
+    return {
+      business: b.name, can_text: B.canText(B.byId(b.id)),
+      text_automations_on: db.get("SELECT COUNT(*) c FROM message_automations WHERE business_id = ? AND active = 1 AND channel IN ('sms', 'both')", b.id).c,
+      texts_14d: by("SELECT status k, COUNT(*) c FROM sms_log WHERE business_id = ? AND direction = 'out' AND created_at >= datetime('now', '-14 day') GROUP BY status", b.id),
+      error_codes_14d: by("SELECT COALESCE(error_code, error) k, COUNT(*) c FROM sms_log WHERE business_id = ? AND direction = 'out' AND status IN ('undelivered', 'failed') AND created_at >= datetime('now', '-14 day') GROUP BY 1", b.id),
+      replies_14d: db.get("SELECT COUNT(*) c FROM sms_log WHERE business_id = ? AND direction = 'in' AND created_at >= datetime('now', '-14 day')", b.id).c,
+      queue_14d: by("SELECT channel || ':' || status k, COUNT(*) c FROM scheduled_messages WHERE business_id = ? AND created_at >= datetime('now', '-14 day') GROUP BY 1", b.id),
+      text_skips_14d: by("SELECT skip_reason k, COUNT(*) c FROM scheduled_messages WHERE business_id = ? AND channel = 'sms' AND status IN ('skipped', 'cancelled') AND created_at >= datetime('now', '-14 day') GROUP BY 1", b.id),
+      opt_outs: db.get('SELECT COUNT(*) c FROM sms_optouts WHERE business_id = ?', b.id).c,
+      host_check_on: !!(((B.byId(b.id) || {}).settings || {}).host_check || {}).enabled,
+      outcomes_14d: by("SELECT COALESCE(outcome, 'unmarked') k, COUNT(*) c FROM bookings WHERE business_id = ? AND status != 'cancelled' AND end_utc < ? AND end_utc >= ? GROUP BY 1", b.id, new Date().toISOString(), new Date(Date.now() - 14 * 86400000).toISOString()),
+    };
+  });
+}
+
+function logSmsHealth() {
+  try {
+    console.log(`[sms health] twilio_connected=${sms.configured()} sender=${sms.messagingService() ? 'messaging service' : (sms.fromNumber() ? `number ${maskNumber(sms.fromNumber())}` : 'none')}`);
+    for (const h of smsHealth()) console.log(`[sms health] ${JSON.stringify(h)}`);
+  } catch (e) { console.error('[sms health]', e.message); }
+}
+
 // ---------------------------------------------------------------- template copies
 
 /**
@@ -507,7 +646,7 @@ function handleInboundSms({ from, to, body, businessId, sid: providerSid }) {
 function refreshUntouchedCopies() {
   const TPL = require('./message-templates');
   let updated = 0;
-  for (const a of db.all('SELECT id, template_key, body_html, sms_body FROM message_automations WHERE template_key IS NOT NULL')) {
+  for (const a of db.all('SELECT id, template_key, subject, body_html, sms_body FROM message_automations WHERE template_key IS NOT NULL')) {
     const now = TPL.byKey(a.template_key);
     const before = TPL.PREVIOUS[a.template_key] || [];
     if (!now) continue;
@@ -515,6 +654,7 @@ function refreshUntouchedCopies() {
     const args = [];
     if (a.body_html !== now.body_html && before.some((p) => p.body_html === a.body_html)) { sets.push('body_html = ?'); args.push(now.body_html); }
     if (a.sms_body !== now.sms_body && before.some((p) => p.sms_body === a.sms_body)) { sets.push('sms_body = ?'); args.push(now.sms_body); }
+    if (a.subject !== now.subject && before.some((p) => p.subject !== undefined && p.subject === a.subject)) { sets.push('subject = ?'); args.push(now.subject); }
     if (!sets.length) continue;
     db.run(`UPDATE message_automations SET ${sets.join(', ')} WHERE id = ?`, ...args, a.id);
     updated++;
@@ -735,9 +875,10 @@ function summary(businessId) {
 }
 
 module.exports = {
-  VARIABLES, TRIGGERS, contextFor, render, matches, hydrateAutomation, dueAt, holdForQuietHours,
+  VARIABLES, TRIGGERS, contextFor, meetingNoun, prettyLocation, timeWithZone, render, matches, hydrateAutomation, dueAt, holdForQuietHours,
   scheduleFor, cancelQueued, rescheduleQueued, processDue, sendOne, isOptedOut,
   refreshUntouchedCopies, sendHostChecks, handleHostReply, hostAnswerOf, hostCheckText, setOutcome, OUTCOMES, alertTeamOfReply,
+  recordSmsStatus, reconcileSmsStatuses, smsHealth, logSmsHealth, smsText,
   preview, sampleContext, sendTest, describeTiming, handleInboundSms,
   listAutomations, listQueue, summary,
 };

@@ -339,6 +339,10 @@ for (const sql of [
   // booked yet) or 'no_show'. Set by the host's text reply or from Bookings; drives the follow-ups.
   'ALTER TABLE bookings ADD COLUMN outcome TEXT',
   'ALTER TABLE bookings ADD COLUMN outcome_at TEXT',
+  // Whether a text actually arrived: Twilio's final word on it, and its error code when it did not.
+  'ALTER TABLE sms_log ADD COLUMN error_code TEXT',
+  'ALTER TABLE sms_log ADD COLUMN status_at TEXT',
+  'CREATE INDEX IF NOT EXISTS idx_sms_log_sid ON sms_log (provider_sid)',
   // Which phone notifications this person wants from the app: { bookings, leads, replies } (all on when unset).
   "ALTER TABLE users ADD COLUMN push_prefs TEXT NOT NULL DEFAULT '{}'",
   // "Log in as": an admin's session that acts as a teammate. Who is really at the keyboard, and the

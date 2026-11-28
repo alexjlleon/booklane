@@ -205,6 +205,7 @@ async function runJobs() {
     await BK.sendReminders();
     await MSG.processDue();
     await MSG.sendHostChecks();
+    await MSG.reconcileSmsStatuses();
     // Refreshes every calendar sign-in every few hours and emails about any that need reconnecting.
     await CAL_HEALTH.run();
     db.run('DELETE FROM sessions WHERE expires_at < ?', Date.now());
@@ -222,6 +223,7 @@ if (require.main === module) {
   CATALOG_REPAIR.repairAll();
   const port = Number(process.env.PORT) || 3000;
   try { MSG.refreshUntouchedCopies(); } catch (e) { console.error('[templates]', e.message); }
+  MSG.logSmsHealth();
   http.createServer(app.handler).listen(port, () => {
     console.log(`${APP_NAME} running on ${baseUrl()} (port ${port})`);
     setInterval(runJobs, Number(process.env.JOB_INTERVAL_MS) || 60000).unref();

@@ -21,6 +21,23 @@ function holdReason(businessId) {
   return sent >= cap ? `Daily email limit of ${cap} reached for a new company` : null;
 }
 
+/**
+ * A readable plain-text version of an email. Without one the provider guesses, and a details table
+ * comes out as "WhatTourWhenMonday" with every cell run together.
+ */
+function htmlToText(html) {
+  return String(html || '')
+    .replace(/<(style|script|head)[\s\S]*?<\/\1>/gi, '')
+    .replace(/<a\b[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi, (m, url, label) => { const t = label.replace(/<[^>]+>/g, '').trim(); return t && t !== url ? `${t}: ${url}` : url; })
+    .replace(/<\/td>\s*<td[^>]*>/gi, ': ')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(p|div|tr|h[1-6]|table|li)>/gi, '\n\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'")
+    .split('\n').map((l) => l.trim()).join('\n')
+    .replace(/\n{3,}/g, '\n\n').trim();
+}
+
 async function sendEmail({ to, subject, html, text, attachments, replyTo, businessId, fromName }) {
   const recipients = [].concat(to || []).map((s) => String(s).trim()).filter(Boolean);
   if (!recipients.length) return { status: 'skipped' };
@@ -41,7 +58,7 @@ async function sendEmail({ to, subject, html, text, attachments, replyTo, busine
         method: 'POST',
         headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          from: sender, to: recipients, subject, html, text, reply_to: replyTo || undefined,
+          from: sender, to: recipients, subject, html, text: text || htmlToText(html), reply_to: replyTo || undefined,
           attachments: (attachments || []).map((a) => ({ filename: a.filename, content: Buffer.from(a.content).toString('base64') })),
         }),
         signal: AbortSignal.timeout(15000),
@@ -80,4 +97,4 @@ function rows(pairs) {
     .join('')}</table>`;
 }
 
-module.exports = { sendEmail, layout, rows };
+module.exports = { sendEmail, layout, rows, htmlToText };

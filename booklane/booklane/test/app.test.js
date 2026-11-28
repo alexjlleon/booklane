@@ -3752,3 +3752,108 @@ test('brand kit: looks saved before it are upgraded once, and draw the same unti
   assert.equal(FS.upgradeStyle(old), null, 'an upgraded look is left alone');
   assert.equal(FS.upgradeStyle(undefined), null);
 });
+
+test('a moved booking gets its reminders again, even ones already sent for the old time', () => {
+  const MSG = require('../src/services/messaging');
+  const bizId = db.get('SELECT id FROM businesses WHERE slug = ?', bizSlug).id;
+  const call = db.get(`SELECT b.* FROM bookings b JOIN event_types e ON e.id = b.event_type_id
+    WHERE b.business_id = ? AND e.kind != 'session' AND b.status = 'confirmed' ORDER BY b.id DESC LIMIT 1`, bizId);
+  const keep = { start: call.start_utc, end: call.end_utc };
+  const auto = db.run(`INSERT INTO message_automations (business_id, name, channel, trigger, offset_min, subject, body_html, active)
+    VALUES (?, 'Day before', 'email', 'before', 1440, 's', 'Hi', 1)`, bizId).lastId;
+  db.run('DELETE FROM scheduled_messages WHERE booking_id = ?', call.id);
+  const first = Date.now() + 2 * 86400000;
+  db.run('UPDATE bookings SET start_utc = ?, end_utc = ? WHERE id = ?', new Date(first).toISOString(), new Date(first + 1800000).toISOString(), call.id);
+  MSG.scheduleFor(db.get('SELECT * FROM bookings WHERE id = ?', call.id), 'before');
+  // It went out for the old time...
+  db.run("UPDATE scheduled_messages SET status = 'sent', sent_at = datetime('now') WHERE booking_id = ? AND automation_id = ?", call.id, auto);
+  // ...and then the customer moved the call four days out.
+  const moved = Date.now() + 6 * 86400000;
+  db.run('UPDATE bookings SET start_utc = ?, end_utc = ? WHERE id = ?', new Date(moved).toISOString(), new Date(moved + 1800000).toISOString(), call.id);
+  MSG.rescheduleQueued(db.get('SELECT * FROM bookings WHERE id = ?', call.id));
+  const row = db.get('SELECT status, send_after FROM scheduled_messages WHERE booking_id = ? AND automation_id = ?', call.id, auto);
+  assert.ok(row, 'the day-before reminder is in the outbox again');
+  assert.equal(row.status, 'queued');
+  assert.equal(row.send_after, moved - 86400000, 'timed against the new start');
+  db.run('DELETE FROM scheduled_messages WHERE booking_id = ?', call.id);
+  db.run('DELETE FROM message_automations WHERE id = ?', auto);
+  db.run('UPDATE bookings SET start_utc = ?, end_utc = ? WHERE id = ?', keep.start, keep.end, call.id);
+});
+
+test('reminders name the meeting, carry the timezone, and read phone numbers back properly', () => {
+  const MSG = require('../src/services/messaging');
+  const TPL = require('../src/services/message-templates');
+  const smsLib = require('../src/lib/sms');
+  assert.equal(MSG.meetingNoun({ name: 'Tour Magnolia Bells', settings: '{}' }), 'tour');
+  assert.equal(MSG.meetingNoun({ name: 'Discovery call', settings: {} }), 'call');
+  assert.equal(MSG.meetingNoun({ name: 'Anything', settings: { noun: 'Walkthrough' } }), 'walkthrough');
+  assert.equal(MSG.meetingNoun({ name: 'Engagement', kind: 'session' }), 'session');
+  assert.equal(MSG.prettyLocation('Phone call: we will call you at 12142457818'), 'Phone call: we will call you at (214) 245-7818');
+  assert.equal(MSG.prettyLocation('Phone call: we will call you at +19097350300'), 'Phone call: we will call you at (909) 735-0300');
+  assert.equal(MSG.prettyLocation('699 FM 1486, Magnolia, TX 77354'), '699 FM 1486, Magnolia, TX 77354');
+  assert.match(MSG.timeWithZone(Date.UTC(2026, 10, 28, 18, 40), 'America/Chicago'), /^12:40 PM CST$/);
+
+  const bizId = db.get('SELECT id FROM businesses WHERE slug = ?', bizSlug).id;
+  const call = db.get(`SELECT b.* FROM bookings b JOIN event_types e ON e.id = b.event_type_id
+    WHERE b.business_id = ? AND e.kind != 'session' ORDER BY b.id DESC LIMIT 1`, bizId);
+  const phone = MSG.contextFor({ ...call, location: 'Phone call: we will call you at 12142457818' });
+  const visit = MSG.contextFor({ ...call, location: '699 FM 1486, Magnolia, TX 77354' });
+  assert.ok(phone.phone_note && phone.pickup_note, 'a phone call asks them to pick up');
+  assert.equal(visit.phone_note, '', 'an in-person visit does not');
+  for (const key of ['call-booked', 'call-3-days', 'call-1-day', 'call-2-hours', 'call-15-min']) {
+    const t = TPL.byKey(key);
+    for (const ctx of [phone, visit]) {
+      const subject = MSG.render(t.subject, ctx);
+      const body = MSG.render(t.body_html, ctx);
+      const text = MSG.smsText(t.sms_body, ctx);
+      assert.deepEqual([...subject.unknown, ...body.unknown, ...text.unknown], [], `${key} uses only known merge fields`);
+      assert.ok(!/America\//.test(subject.text + body.text + text.text), `${key} never shows a raw timezone id`);
+      assert.ok(!/ {2}| \./.test(text.text), `${key} text has no gaps left by an empty field`);
+      assert.equal(smsLib.segmentInfo(text.text).encoding, 'GSM-7');
+    }
+    assert.ok(TPL.PREVIOUS[key].some((p) => p.subject), `${key} keeps its earlier subject so unedited copies update`);
+  }
+  // An unedited copy of the old wording, subject included, moves to the new one.
+  const old = TPL.PREVIOUS['call-2-hours'].find((p) => p.subject);
+  const id = db.run(`INSERT INTO message_automations (business_id, name, channel, trigger, offset_min, subject, body_html, sms_body, active, template_key)
+    VALUES (?, 'Old 2h', 'both', 'before', 120, ?, ?, ?, 0, 'call-2-hours')`, bizId, old.subject, old.body_html, old.sms_body).lastId;
+  MSG.refreshUntouchedCopies();
+  const now = db.get('SELECT subject, body_html, sms_body FROM message_automations WHERE id = ?', id);
+  assert.deepEqual({ ...now }, { subject: TPL.byKey('call-2-hours').subject, body_html: TPL.byKey('call-2-hours').body_html, sms_body: TPL.byKey('call-2-hours').sms_body });
+  db.run('DELETE FROM message_automations WHERE id = ?', id);
+});
+
+test('delivery reports update the text log, and plain-text emails are readable', async () => {
+  const MSG = require('../src/services/messaging');
+  const smsLib = require('../src/lib/sms');
+  const { htmlToText, rows } = require('../src/lib/email');
+  const bizId = db.get('SELECT id FROM businesses WHERE slug = ?', bizSlug).id;
+  db.run("INSERT INTO sms_log (business_id, direction, to_addr, body, status, provider_sid) VALUES (?, 'out', '+12145550101', 'hi', 'queued', 'SMdelivery1')", bizId);
+  assert.equal(MSG.recordSmsStatus({ sid: 'SMdelivery1', status: 'sent' }), true);
+  assert.equal(MSG.recordSmsStatus({ sid: 'SMdelivery1', status: 'undelivered', errorCode: '30034' }), true);
+  assert.equal(MSG.recordSmsStatus({ sid: 'SMdelivery1', status: 'sent' }), false, 'a late "sent" never replaces the final answer');
+  const row = db.get("SELECT status, error_code, error FROM sms_log WHERE provider_sid = 'SMdelivery1'");
+  assert.equal(row.status, 'undelivered');
+  assert.equal(row.error_code, '30034');
+  assert.match(row.error, /not registered/);
+  assert.equal(MSG.recordSmsStatus({ sid: 'SMnope', status: 'delivered' }), false);
+  const health = MSG.smsHealth().find((h) => h.texts_14d.undelivered);
+  assert.ok(health && health.error_codes_14d['30034'] >= 1);
+
+  // The webhook only believes Twilio.
+  const forged = await fetch(base + '/api/public/sms/status', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'MessageSid=SMdelivery1&MessageStatus=delivered' });
+  assert.equal(forged.status, 403);
+  stubTwilio();
+  const params = { MessageSid: 'SMdelivery1', MessageStatus: 'delivered' };
+  const data = Object.keys(params).sort().reduce((acc, k) => acc + k + params[k], smsLib.statusUrl());
+  const sig = require('node:crypto').createHmac('sha1', 'twilio_test_token').update(data).digest('base64');
+  const real = await fetch(base + '/api/public/sms/status', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'X-Twilio-Signature': sig }, body: new URLSearchParams(params).toString() });
+  assert.equal(real.status, 200);
+  assert.equal(db.get("SELECT status FROM sms_log WHERE provider_sid = 'SMdelivery1'").status, 'delivered');
+  db.run("DELETE FROM sms_log WHERE provider_sid = 'SMdelivery1'");
+
+  const text = htmlToText(`<h1>You&#39;re booked!</h1>${rows([['What', 'Tour'], ['When', 'Monday at 12:00 PM CST']])}<p>Need a change? <a href="https://x.test/b/1">Reschedule or cancel</a>.</p>`);
+  assert.match(text, /What: Tour\n+When: Monday at 12:00 PM CST/);
+  assert.match(text, /Reschedule or cancel: https:\/\/x\.test\/b\/1/);
+  assert.ok(text.startsWith("You're booked!"));
+});
