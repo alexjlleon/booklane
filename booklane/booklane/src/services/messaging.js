@@ -13,6 +13,7 @@ const T = require('../lib/time');
 const { esc, clampStr, int, baseUrl, isEmail } = require('../lib/util');
 const { sendEmail, layout } = require('../lib/email');
 const sms = require('../lib/sms');
+const config = require('../lib/config');
 const B = require('./business');
 
 const QUIET_START = () => int(process.env.SMS_QUIET_START_HOUR, 8, 0, 23);   // do not text before
@@ -280,7 +281,7 @@ function scheduleFor(booking, trigger, { now = Date.now() } = {}) {
       const to = channel === 'sms' ? sms.normalizeNumber(booking.phone) : (isEmail(booking.email) ? booking.email : null);
       if (!to) { result.skipped.push({ automation: a.id, channel, reason: channel === 'sms' ? 'no usable mobile number' : 'no email address' }); continue; }
       // An email-and-text automation keeps sending its emails while texting is not connected yet.
-      if (channel === 'sms' && !sms.configured()) { result.skipped.push({ automation: a.id, channel, reason: 'texting is not connected yet' }); continue; }
+      if (channel === 'sms' && !sms.configured(booking.business_id)) { result.skipped.push({ automation: a.id, channel, reason: 'texting is not connected yet' }); continue; }
       if (channel === 'sms' && !B.canText(B.byId(booking.business_id))) { result.skipped.push({ automation: a.id, channel, reason: 'texting is not turned on for this company' }); continue; }
       if (channel === 'sms' && isOptedOut(booking.business_id, to)) { result.skipped.push({ automation: a.id, channel, reason: 'they replied STOP' }); continue; }
       if (channel === 'sms' && !(a.sms_body || '').trim()) { result.skipped.push({ automation: a.id, channel, reason: 'no text written' }); continue; }
@@ -384,9 +385,9 @@ async function sendOne(msg) {
       }
       const body = smsText(a.sms_body, ctx).text;
       if (!body) throw new Error('The text came out empty');
-      const r = await sms.sendSms({ to: msg.to_addr, body });
+      const r = await sms.sendSms({ businessId: business.id, to: msg.to_addr, body });
       db.run('INSERT INTO sms_log (business_id, direction, to_addr, from_addr, body, status, provider_sid, segments) VALUES (?,?,?,?,?,?,?,?)',
-        business.id, 'out', msg.to_addr, sms.fromNumber() || sms.messagingService(), body, r.status || 'sent', r.sid, r.segments);
+        business.id, 'out', msg.to_addr, r.from || sms.sender(business.id), body, r.status || 'sent', r.sid, r.segments);
       db.run("UPDATE scheduled_messages SET status = 'sent', sent_at = datetime('now'), body = ?, last_error = NULL WHERE id = ?", body, msg.id);
       return 'sent';
     }
@@ -497,7 +498,7 @@ async function sendTest(business, a, { to, channel }) {
     if (!number) throw new Error('Enter a mobile number to test with.');
     const body = smsText(auto.sms_body, ctx).text;
     if (!body) throw new Error('Write the text first.');
-    const r = await sms.sendSms({ to: number, body });
+    const r = await sms.sendSms({ businessId: business.id, to: number, body });
     db.run('INSERT INTO sms_log (business_id, direction, to_addr, body, status, provider_sid, segments) VALUES (?,?,?,?,?,?,?)',
       business.id, 'out', number, `[test] ${body}`, r.status || 'sent', r.sid, r.segments);
     return { channel: 'sms', to: number, segments: r.segments };
@@ -534,17 +535,21 @@ function handleInboundSms({ from, to, body, businessId, sid: providerSid }) {
   if (!number) return { action: 'ignored', reason: 'unreadable number' };
   // A host answering the after-call question. Checked before START, because "yes" is both.
   if (word !== 'stop') {
-    const hostReply = handleHostReply(number, body);
+    const hostReply = handleHostReply(number, body, Date.now(), businessId || null);
     if (hostReply) return hostReply;
   }
   if (word === 'stop') {
     const targets = bizId ? [bizId] : db.all('SELECT id FROM businesses').map((r) => r.id);
     for (const id of targets) db.run('INSERT OR IGNORE INTO sms_optouts (business_id, phone, reason) VALUES (?,?,?)', id, number, 'replied STOP');
-    const dropped = db.run("UPDATE scheduled_messages SET status = 'cancelled', skip_reason = 'they replied STOP' WHERE channel = 'sms' AND status = 'queued' AND to_addr = ?", number).changes;
+    // A STOP sent to one company's number stops that company's texts, not another company's.
+    const dropped = bizId
+      ? db.run("UPDATE scheduled_messages SET status = 'cancelled', skip_reason = 'they replied STOP' WHERE channel = 'sms' AND status = 'queued' AND to_addr = ? AND business_id = ?", number, bizId).changes
+      : db.run("UPDATE scheduled_messages SET status = 'cancelled', skip_reason = 'they replied STOP' WHERE channel = 'sms' AND status = 'queued' AND to_addr = ?", number).changes;
     return { action: 'opted_out', number, cancelled: dropped };
   }
   if (word === 'start') {
-    db.run('DELETE FROM sms_optouts WHERE phone = ?', number);
+    if (bizId) db.run('DELETE FROM sms_optouts WHERE phone = ? AND business_id = ?', number, bizId);
+    else db.run('DELETE FROM sms_optouts WHERE phone = ?', number);
     return { action: 'opted_in', number };
   }
   if (bizId && !word) {
@@ -590,16 +595,18 @@ function recordSmsStatus({ sid: providerSid, status, errorCode }) {
  * this shipped also go back over the last two weeks, so the history is filled in.
  */
 async function reconcileSmsStatuses({ limit = 25 } = {}) {
-  if (!sms.configured() || process.env.NODE_ENV === 'test') return { checked: 0, changed: 0 };
-  const rows = db.all(`SELECT id, provider_sid FROM sms_log
-    WHERE direction = 'out' AND provider_sid IS NOT NULL AND provider_sid LIKE 'SM%'
+  if (process.env.NODE_ENV === 'test') return { checked: 0, changed: 0 };
+  // Each text is looked up in the account of the company that sent it.
+  const rows = db.all(`SELECT id, provider_sid, business_id FROM sms_log
+    WHERE direction = 'out' AND provider_sid IS NOT NULL AND provider_sid LIKE 'SM%' AND business_id IS NOT NULL
       AND status NOT IN ('delivered', 'undelivered', 'failed')
       AND ((status_at IS NULL AND created_at >= datetime('now', '-14 day')) OR (status_at < datetime('now', '-30 minute') AND created_at >= datetime('now', '-2 day')))
     ORDER BY id DESC LIMIT ?`, int(limit, 25, 1, 100));
   let changed = 0;
   for (const r of rows) {
     try {
-      const m = await sms.fetchMessage(r.provider_sid);
+      if (!sms.configured(r.business_id)) { db.run("UPDATE sms_log SET status_at = datetime('now') WHERE id = ?", r.id); continue; }
+      const m = await sms.fetchMessage(r.business_id, r.provider_sid);
       db.run("UPDATE sms_log SET status_at = datetime('now') WHERE id = ?", r.id);
       if (recordSmsStatus({ sid: r.provider_sid, status: m.status, errorCode: m.error_code })) changed++;
     } catch (e) {
@@ -615,7 +622,7 @@ function smsHealth() {
   return db.all('SELECT id, name, access, suspended_at FROM businesses').map((b) => {
     const by = (sql, ...args) => Object.fromEntries(db.all(sql, ...args).map((r) => [r.k || 'none', r.c]));
     return {
-      business: b.name, can_text: B.canText(B.byId(b.id)),
+      business: b.name, can_text: B.canText(B.byId(b.id)), ...twilioSummary(b.id),
       text_automations_on: db.get("SELECT COUNT(*) c FROM message_automations WHERE business_id = ? AND active = 1 AND channel IN ('sms', 'both')", b.id).c,
       texts_14d: by("SELECT status k, COUNT(*) c FROM sms_log WHERE business_id = ? AND direction = 'out' AND created_at >= datetime('now', '-14 day') GROUP BY status", b.id),
       error_codes_14d: by("SELECT COALESCE(error_code, error) k, COUNT(*) c FROM sms_log WHERE business_id = ? AND direction = 'out' AND status IN ('undelivered', 'failed') AND created_at >= datetime('now', '-14 day') GROUP BY 1", b.id),
@@ -629,11 +636,76 @@ function smsHealth() {
   });
 }
 
+/**
+ * Which Twilio account a company texts from, with nothing secret in it: connected or not, the tail
+ * of the account SID, Twilio's own name for the account, and the sender.
+ */
+function twilioSummary(businessId) {
+  const c = sms.credsOf(businessId);
+  return {
+    twilio_connected: sms.configured(businessId),
+    twilio_account: c.sid ? `AC...${c.sid.slice(-4)}` : null,
+    twilio_account_name: config.own('TWILIO_ACCOUNT_NAME', businessId) || null,
+    twilio_sender: c.service ? `messaging service ...${c.service.slice(-4)}` : (c.from ? `number ${maskNumber(c.from)}` : null),
+  };
+}
+
 function logSmsHealth() {
   try {
-    console.log(`[sms health] twilio_connected=${sms.configured()} sender=${sms.messagingService() ? 'messaging service' : (sms.fromNumber() ? `number ${maskNumber(sms.fromNumber())}` : 'none')}`);
+    const shared = Object.entries(sharedTwilioAccounts());
+    console.log(`[sms health] each company texts from its own Twilio account; accounts used by more than one company: ${shared.length ? shared.map(([k, v]) => `AC...${k.slice(-4)} (${v.join(', ')})`).join('; ') : 'none'}`);
     for (const h of smsHealth()) console.log(`[sms health] ${JSON.stringify(h)}`);
   } catch (e) { console.error('[sms health]', e.message); }
+}
+
+/** Account SIDs saved on more than one company, with the companies' names. Should be empty. */
+function sharedTwilioAccounts() {
+  const out = {};
+  for (const r of db.all(`SELECT lower(trim(c.value)) sid, b.name FROM business_credentials c JOIN businesses b ON b.id = c.business_id
+    WHERE c.key = 'TWILIO_ACCOUNT_SID' AND trim(c.value) != '' ORDER BY b.id`)) (out[r.sid] = out[r.sid] || []).push(r.name);
+  for (const k of Object.keys(out)) if (out[k].length < 2) delete out[k];
+  return out;
+}
+
+/**
+ * The move from one platform-wide Twilio account to one per company. The shared account goes to
+ * the company that has been texting from it (or the first company, if nobody has), and stops being
+ * a platform default, so no other company can send from it. Runs on boot; does nothing afterwards.
+ */
+function claimSharedTwilio() {
+  const names = ['TWILIO_ACCOUNT_SID', 'TWILIO_AUTH_TOKEN', 'TWILIO_FROM_NUMBER', 'TWILIO_MESSAGING_SERVICE_SID'];
+  const stored = db.all(`SELECT key FROM app_settings WHERE key IN (${names.map(() => '?').join(',')})`, ...names).map((r) => r.key);
+  const shared = Object.fromEntries(names.map((n) => [n, config.get(n)]).filter(([, v]) => v));
+  let moved = null;
+  if (shared.TWILIO_ACCOUNT_SID && shared.TWILIO_AUTH_TOKEN && !db.get("SELECT 1 x FROM business_credentials WHERE key = 'TWILIO_ACCOUNT_SID'")) {
+    const owner = db.get(`SELECT b.id, b.name FROM businesses b
+      ORDER BY (SELECT COUNT(*) FROM sms_log l WHERE l.business_id = b.id AND l.direction = 'out') DESC, b.id LIMIT 1`);
+    if (owner) {
+      for (const [k, v] of Object.entries(shared)) config.set(k, v, null, owner.id);
+      moved = owner;
+      console.log(`[twilio] the shared Twilio account AC...${shared.TWILIO_ACCOUNT_SID.slice(-4)} now belongs to ${owner.name} alone; every other company needs its own`);
+      try { B.logActivity(owner.id, null, 'integration', 'Twilio is now per company: the account this platform shared became this company\'s own.'); } catch { /* not worth failing boot */ }
+    }
+  }
+  // Whether or not it moved, a platform-wide Twilio account must not linger where it could be mistaken for a default.
+  if (stored.length && (moved || db.get("SELECT 1 x FROM business_credentials WHERE key = 'TWILIO_ACCOUNT_SID'"))) {
+    for (const k of stored) config.clear(k);
+  }
+  return moved;
+}
+
+/** Ask Twilio what each connected account is called, where we have not noted it yet. */
+async function noteTwilioAccountNames() {
+  if (process.env.NODE_ENV === 'test') return 0;
+  let n = 0;
+  for (const { id } of db.all('SELECT id FROM businesses')) {
+    if (!sms.configured(id) || config.own('TWILIO_ACCOUNT_NAME', id)) continue;
+    try {
+      const acct = await sms.account(id);
+      if (acct && acct.friendly_name) { config.set('TWILIO_ACCOUNT_NAME', String(acct.friendly_name).slice(0, 120), null, id); n++; }
+    } catch { /* the Integrations check will say what is wrong */ }
+  }
+  return n;
 }
 
 // ---------------------------------------------------------------- template copies
@@ -684,12 +756,11 @@ function hostCheckText(booking, business, host) {
 
 /** Called from the job loop. Sends the after-call question for calls that have just ended. */
 async function sendHostChecks({ now = Date.now() } = {}) {
-  if (!sms.configured()) return { sent: 0 };
   let sent = 0;
   for (const { id } of db.all('SELECT id FROM businesses WHERE suspended_at IS NULL')) {
     const business = B.byId(id);
     const cfg = (business.settings || {}).host_check || {};
-    if (!cfg.enabled || !B.canText(business)) continue;
+    if (!cfg.enabled || !B.canText(business) || !sms.configured(id)) continue;
     const after = int(cfg.after_min, 10, 0, 720) * 60000;
     const rows = db.all(`SELECT b.*, u.phone host_phone, u.timezone host_tz, u.name host_name, u.is_resource FROM bookings b
       JOIN users u ON u.id = b.host_user_id
@@ -705,9 +776,9 @@ async function sendHostChecks({ now = Date.now() } = {}) {
       // Claim it first, so an overlapping run can never text the same question twice.
       if (!db.run('UPDATE bookings SET host_check_sent_at = ?, host_check_to = ? WHERE id = ? AND host_check_sent_at IS NULL', new Date(now).toISOString(), to, b.id).changes) continue;
       try {
-        const r = await sms.sendSms({ to, body });
+        const r = await sms.sendSms({ businessId: id, to, body });
         db.run('INSERT INTO sms_log (business_id, direction, to_addr, from_addr, body, status, provider_sid, segments) VALUES (?,?,?,?,?,?,?,?)',
-          id, 'out', to, sms.fromNumber() || sms.messagingService(), body, r.status || 'sent', r.sid, r.segments);
+          id, 'out', to, r.from || sms.sender(id), body, r.status || 'sent', r.sid, r.segments);
         sent++;
       } catch (e) {
         db.run('INSERT INTO sms_log (business_id, direction, to_addr, body, status, error) VALUES (?,?,?,?,?,?)', id, 'out', to, body, 'failed', clampStr(e.message, 300));
@@ -773,9 +844,10 @@ function setOutcome(bookingOrId, outcome, { by } = {}) {
  * that number, then asks about the next one if more are waiting. Returns null when nobody asked
  * this number anything, so normal inbound handling carries on.
  */
-function handleHostReply(number, body, now = Date.now()) {
+function handleHostReply(number, body, now = Date.now(), businessId = null) {
+  // A host who works for two companies answers the company whose number they replied to.
   const open = () => db.all(`SELECT * FROM bookings WHERE host_check_to = ? AND host_check_answer IS NULL AND host_check_sent_at >= ?
-    ORDER BY host_check_sent_at DESC, id DESC`, number, new Date(now - HOST_REPLY_WINDOW).toISOString());
+    ${businessId ? 'AND business_id = ?' : ''} ORDER BY host_check_sent_at DESC, id DESC`, ...[number, new Date(now - HOST_REPLY_WINDOW).toISOString()].concat(businessId ? [businessId] : []));
   const pending = open();
   if (!pending.length) return null;
   const answer = hostAnswerOf(body);
@@ -871,7 +943,7 @@ function summary(businessId) {
   const failed = db.get("SELECT COUNT(*) c FROM scheduled_messages WHERE business_id = ? AND status = 'failed'", businessId).c;
   const optouts = db.get('SELECT COUNT(*) c FROM sms_optouts WHERE business_id = ?', businessId).c;
   const texts7 = db.get("SELECT COALESCE(SUM(segments),0) s FROM sms_log WHERE business_id = ? AND direction = 'out' AND status != 'failed' AND created_at >= datetime('now','-7 day')", businessId).s;
-  return { queued: q, sent_7d: sent7, failed, optouts, sms_segments_7d: texts7, sms_ready: sms.configured() && B.canText(B.byId(businessId)), quiet_hours: { from: QUIET_END(), to: QUIET_START() } };
+  return { queued: q, sent_7d: sent7, failed, optouts, sms_segments_7d: texts7, sms_ready: sms.configured(businessId) && B.canText(B.byId(businessId)), quiet_hours: { from: QUIET_END(), to: QUIET_START() } };
 }
 
 module.exports = {
@@ -879,6 +951,7 @@ module.exports = {
   scheduleFor, cancelQueued, rescheduleQueued, processDue, sendOne, isOptedOut,
   refreshUntouchedCopies, sendHostChecks, handleHostReply, hostAnswerOf, hostCheckText, setOutcome, OUTCOMES, alertTeamOfReply,
   recordSmsStatus, reconcileSmsStatuses, smsHealth, logSmsHealth, smsText,
+  twilioSummary, sharedTwilioAccounts, claimSharedTwilio, noteTwilioAccountNames,
   preview, sampleContext, sendTest, describeTiming, handleInboundSms,
   listAutomations, listQueue, summary,
 };

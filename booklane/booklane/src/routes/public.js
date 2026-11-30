@@ -271,8 +271,9 @@ module.exports = function publicRoutes(app) {
   // Twilio's delivery receipt for a text we sent: delivered, undelivered or failed, with a code.
   app.post('/api/public/sms/status', (req, res) => {
     const params = req.rawBody ? Object.fromEntries(new URLSearchParams(req.rawBody)) : {};
+    // Signed by the account that sent the text, so it is checked with that company's own token.
     try {
-      sms.verifyWebhook(sms.statusUrl(), params, req.headers['x-twilio-signature']);
+      sms.verifyForAccount(sms.statusUrl(), params, req.headers['x-twilio-signature']);
     } catch (e) {
       res.statusCode = 403;
       return res.text('', 'text/plain');
@@ -283,8 +284,11 @@ module.exports = function publicRoutes(app) {
 
   app.post('/api/public/sms/inbound', (req, res) => {
     const params = req.rawBody ? Object.fromEntries(new URLSearchParams(req.rawBody)) : {};
+    // Every company's number posts to this one address. Twilio says which account it is, the
+    // signature is checked with that company's own token, and the reply is filed under that company.
+    let businessId = null;
     try {
-      sms.verifyWebhook(`${baseUrl()}/api/public/sms/inbound`, params, req.headers['x-twilio-signature']);
+      businessId = sms.verifyForAccount(`${baseUrl()}/api/public/sms/inbound`, params, req.headers['x-twilio-signature']);
     } catch (e) {
       console.error('[sms inbound] rejected:', e.message);
       res.statusCode = 403;
@@ -292,7 +296,7 @@ module.exports = function publicRoutes(app) {
     }
     let result = null;
     try {
-      result = MSG.handleInboundSms({ from: params.From, to: params.To, body: params.Body, sid: params.MessageSid });
+      result = MSG.handleInboundSms({ from: params.From, to: params.To, body: params.Body, sid: params.MessageSid, businessId });
     } catch (e) {
       console.error('[sms inbound]', e.message);
     }
