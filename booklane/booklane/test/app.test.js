@@ -314,20 +314,39 @@ test('automations carry a team for filtering, and relabelling one keeps its queu
   assert.ok(list.data.teams.some((t) => t.id === team.data.id));
   assert.ok(list.data.event_types.every((e) => 'team_id' in e));
   // A queued message survives a team change, but not a change to what is sent.
-  const bk = db.get('SELECT id, business_id FROM bookings LIMIT 1');
+  const bk = db.get('SELECT id, business_id, status, start_utc FROM bookings LIMIT 1');
   const q = db.run("INSERT INTO scheduled_messages (business_id, automation_id, booking_id, channel, to_addr, status, send_after) VALUES (?,?,?,'email','x@x.dev','queued',?)", bk.business_id, made.data.id, bk.id, Date.now() + 86400000).lastId;
   let r = await req('PATCH', `/api/admin/automations/${made.data.id}`, { name: 'Team test', team_id: null }, { cookie: ownerCookie });
   assert.equal(r.status, 200, JSON.stringify(r.data));
   assert.equal(r.data.team_id, null);
   assert.equal(db.get('SELECT status FROM scheduled_messages WHERE id = ?', q).status, 'queued');
+  // A wording change keeps the queue too: what is waiting is rendered when it goes out.
+  r = await req('PATCH', `/api/admin/automations/${made.data.id}`, { name: 'Team test', subject: 'New subject', body_html: 'New wording for {{first_name|there}}' }, { cookie: ownerCookie });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.equal(r.data.requeued_note, null);
+  assert.equal(db.get('SELECT status FROM scheduled_messages WHERE id = ?', q).status, 'queued');
   r = await req('PATCH', `/api/admin/automations/${made.data.id}`, { name: 'Team test', offset_min: 120 }, { cookie: ownerCookie });
   assert.equal(db.get('SELECT status FROM scheduled_messages WHERE id = ?', q).status, 'cancelled');
+  assert.equal(db.get('SELECT skip_reason FROM scheduled_messages WHERE id = ?', q).skip_reason, 'the automation was edited');
+  // A dropped message can be put back, but only while its automation is switched on.
+  r = await req('POST', `/api/admin/messages/${q}/restore`, {}, { cookie: ownerCookie });
+  assert.equal(r.status, 409, 'automation is off');
+  db.run('UPDATE message_automations SET active = 1 WHERE id = ?', made.data.id);
+  db.run("UPDATE bookings SET status = 'confirmed', start_utc = ? WHERE id = ?", new Date(Date.now() + 3 * 86400000).toISOString(), bk.id);
+  r = await req('POST', `/api/admin/messages/${q}/restore`, {}, { cookie: ownerCookie });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.deepEqual({ ...db.get('SELECT status, skip_reason FROM scheduled_messages WHERE id = ?', q) }, { status: 'queued', skip_reason: null });
+  r = await req('POST', `/api/admin/messages/${q}/restore`, {}, { cookie: ownerCookie });
+  assert.equal(r.status, 409, 'already queued');
+  db.run("UPDATE scheduled_messages SET status = 'cancelled' WHERE id = ?", q);
+  db.run('UPDATE message_automations SET active = 0 WHERE id = ?', made.data.id);
   // Clone keeps the team.
   await req('PATCH', `/api/admin/automations/${made.data.id}`, { name: 'Team test', team_id: team.data.id }, { cookie: ownerCookie });
   const copy = await req('POST', `/api/admin/automations/${made.data.id}/clone`, null, { cookie: ownerCookie });
   assert.equal(copy.data.team_id, team.data.id);
   for (const id of [made.data.id, copy.data.id]) await req('DELETE', `/api/admin/automations/${id}`, null, { cookie: ownerCookie });
   await req('DELETE', `/api/admin/teams/${team.data.id}`, null, { cookie: ownerCookie });
+  db.run('UPDATE bookings SET status = ?, start_utc = ? WHERE id = ?', bk.status, bk.start_utc, bk.id);
 });
 
 test('quote pricing is computed server side; contract request emails, pushes to BoothBook and webhook', async () => {

@@ -346,7 +346,7 @@
 
       <div class="panel stack">
         ${A.toggle('active', a ? a.active : false, 'Switched on — send this automatically')}
-        <div class="small muted">Changing the timing or conditions drops anything already queued for this automation. Bookings made afterwards use the new version.</div>
+        <div class="small muted">Changing the wording updates everything still waiting to send. Changing the timing or conditions drops anything already queued for this automation; bookings made afterwards use the new version.</div>
       </div>
 
       <div class="row between" style="margin-top:16px">
@@ -490,7 +490,7 @@
             <td class="small">${esc(r.customer || '—')}${r.booking_token ? ` <a href="/booking/${esc(r.booking_token)}" target="_blank" rel="noopener">↗</a>` : ''}</td>
             <td class="small">${r.channel === 'sms' ? 'Text' : 'Email'}</td>
             <td>${A.pill(r.status)}${r.error ? `<div class="small" style="color:#c0392b;max-width:240px">${esc(r.error)}</div>` : ''}${r.skip_reason ? `<div class="small muted" style="max-width:240px">${esc(r.skip_reason)}</div>` : ''}</td>
-            <td class="num">${r.status === 'queued' ? `<button type="button" class="btn btn-ghost btn-sm" data-cancel="${r.id}">Cancel</button>` : ''}</td>
+            <td class="num">${r.status === 'queued' ? `<button type="button" class="btn btn-ghost btn-sm" data-cancel="${r.id}">Cancel</button>` : ''}${r.status === 'cancelled' && ['the automation was edited', 'cancelled by hand'].includes(r.skip_reason) ? `<button type="button" class="btn btn-ghost btn-sm" data-restore="${r.id}">Put back</button>` : ''}</td>
           </tr>`).join('')}
         </tbody></table></div>` : '<div class="empty-state"><h3>Nothing here</h3><p>Messages appear as soon as an automation is switched on and someone books.</p></div>'}
       </div>`;
@@ -505,6 +505,11 @@
         const c = e.target.closest('[data-cancel]');
         if (c && confirm('Cancel this message so it never goes out?')) {
           await A.guard(() => api('POST', `/messages/${c.dataset.cancel}/cancel`, {}), 'Cancelled');
+          return A.render();
+        }
+        const p = e.target.closest('[data-restore]');
+        if (p) {
+          await A.guard(() => api('POST', `/messages/${p.dataset.restore}/restore`, {}), 'Back in the queue');
           A.render();
         }
       });
