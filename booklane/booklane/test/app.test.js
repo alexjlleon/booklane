@@ -896,14 +896,20 @@ const { resetRateLimits } = require('../src/lib/security');
 const freshLimits = () => resetRateLimits();
 
 let sentTexts = [];
-function stubTwilio() {
-  process.env.TWILIO_ACCOUNT_SID = 'AC' + '0'.repeat(32);
+// Twilio is per company: the test company gets its own account, and nothing is set platform-wide.
+const TEST_SID = 'AC' + '0'.repeat(32);
+const mainBizId = () => db.get('SELECT id FROM businesses WHERE slug = ?', bizSlug).id;
+function stubTwilio(businessId = mainBizId(), { sid = TEST_SID, token = 'twilio_test_token', from = '+18325550000' } = {}) {
+  const cfg = require('../src/lib/config');
+  cfg.set('TWILIO_ACCOUNT_SID', sid, null, businessId);
+  cfg.set('TWILIO_AUTH_TOKEN', token, null, businessId);
+  cfg.set('TWILIO_FROM_NUMBER', from, null, businessId);
   process.env.TWILIO_AUTH_TOKEN = 'twilio_test_token';
-  process.env.TWILIO_FROM_NUMBER = '+18325550000';
   sentTexts = [];
-  smsLib.sendSms = async ({ to, body }) => {
-    sentTexts.push({ to, body });
-    return { sid: `SM${sentTexts.length}`, status: 'queued', segments: smsLib.segmentInfo(body).segments, to };
+  smsLib.sendSms = async ({ businessId: sender, to, body }) => {
+    if (!smsLib.configured(sender)) throw new smsLib.SmsError('Text messaging is not set up for this company yet.', { code: 'not_configured' });
+    sentTexts.push({ to, body, businessId: sender, from: smsLib.sender(sender) });
+    return { sid: `SM${sentTexts.length}`, status: 'queued', segments: smsLib.segmentInfo(body).segments, to, from: smsLib.sender(sender) };
   };
 }
 
@@ -1042,7 +1048,7 @@ test('replying STOP stops every future text, and the signature is checked first'
   const queued = db.get("SELECT * FROM scheduled_messages WHERE automation_id = ? AND to_addr = '+17135559200'", a.data.id);
   assert.ok(queued, 'the follow-up text was queued');
 
-  const params = { From: '+17135559200', To: '+18325550000', Body: 'STOP', MessageSid: 'SM_stop_1' };
+  const params = { AccountSid: TEST_SID, From: '+17135559200', To: '+18325550000', Body: 'STOP', MessageSid: 'SM_stop_1' };
   const form = new URLSearchParams(params).toString();
   const post = (sig) => fetch(`${base}/api/public/sms/inbound`, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded', ...(sig === null ? {} : { 'X-Twilio-Signature': sig }) }, body: form });
 
@@ -1222,8 +1228,9 @@ test('a saved key overrides the environment, and clearing it falls back', async 
 });
 
 test('the integrations API never hands a secret back to the browser, and offers no card providers', async () => {
+  stubTwilio();
   appConfig.set('RESEND_API_KEY', 're_super_secret_value_1234', 1);
-  appConfig.set('TWILIO_AUTH_TOKEN', 'twilio_secret_token_abcd', 1);
+  appConfig.set('TWILIO_AUTH_TOKEN', 'twilio_secret_token_abcd', 1, mainBizId());
 
   const r = await req('GET', '/api/admin/integrations/providers', null, { cookie: ownerCookie });
   assert.equal(r.status, 200, JSON.stringify(r.data));
@@ -1242,7 +1249,7 @@ test('the integrations API never hands a secret back to the browser, and offers 
   assert.equal(r.data.twilio.fields.find((f) => f.key === 'TWILIO_FROM_NUMBER').hint, '+18325550000');
 
   appConfig.clear('RESEND_API_KEY');
-  appConfig.clear('TWILIO_AUTH_TOKEN');
+  stubTwilio();
 });
 
 test('leaving the mask in place keeps a key; an empty string clears it', async () => {
@@ -1328,15 +1335,13 @@ test('a test text refuses an unusable number before spending anything', async ()
 test('changing a key takes effect immediately, without a restart', async () => {
   stubTwilio();
   // A number saved in the app is the one used on the very next send.
-  appConfig.set('TWILIO_FROM_NUMBER', '+18325559999', 1);
+  appConfig.set('TWILIO_FROM_NUMBER', '+18325559999', 1, mainBizId());
   const status = await req('GET', '/api/admin/integrations/providers', null, { cookie: ownerCookie });
   assert.equal(status.data.twilio.fields.find((f) => f.key === 'TWILIO_FROM_NUMBER').hint, '+18325559999');
   assert.equal(status.data.twilio.ready, true);
 
   // Clearing the account SID immediately makes texting unavailable rather than failing later.
-  const prev = process.env.TWILIO_ACCOUNT_SID;
-  delete process.env.TWILIO_ACCOUNT_SID;
-  appConfig.clear('TWILIO_ACCOUNT_SID');
+  appConfig.clear('TWILIO_ACCOUNT_SID', mainBizId());
   const off = await req('GET', '/api/admin/integrations/providers', null, { cookie: ownerCookie });
   assert.equal(off.data.twilio.ready, false);
   assert.ok(off.data.twilio.missing.includes('TWILIO_ACCOUNT_SID'));
@@ -1345,8 +1350,7 @@ test('changing a key takes effect immediately, without a restart', async () => {
   assert.equal(blocked.status, 422);
   assert.match(blocked.data.error, /not connected/i);
 
-  if (prev) process.env.TWILIO_ACCOUNT_SID = prev;
-  appConfig.clear('TWILIO_FROM_NUMBER');
+  stubTwilio();
   appConfig.invalidate();
 });
 
@@ -2876,14 +2880,126 @@ test('a new company stays offline until its owner confirms, then goes live and t
   assert.ok(db.get("SELECT terms_accepted_at t FROM users WHERE email = 'confirm@test.dev'").t);
 });
 
-test('a company owner cannot touch the shared keys, and only the platform admin sees them', async () => {
+test('a company owner cannot touch the shared keys; Twilio is each company\'s own', async () => {
   const c = await freshCompany('keys@test.dev', 'Key Thief Co');
-  assert.equal((await req('GET', '/api/admin/integrations/providers', null, { cookie: c.cookie })).status, 403);
+  // Resend and phone notifications stay with the platform admin.
   assert.equal((await req('PUT', '/api/admin/integrations/providers/resend', { RESEND_API_KEY: 're_stolen' }, { cookie: c.cookie })).status, 403);
-  assert.equal((await req('PUT', '/api/admin/integrations/providers/twilio', { TWILIO_FROM_NUMBER: '+15550000000' }, { cookie: c.cookie })).status, 403);
   assert.equal((await req('POST', '/api/admin/integrations/providers/resend/send-test', { to: 'x@test.dev' }, { cookie: c.cookie })).status, 403);
+  assert.equal((await req('POST', '/api/admin/integrations/providers/resend/check', {}, { cookie: c.cookie })).status, 403);
   assert.equal(require('../src/lib/config').get('RESEND_API_KEY') === 're_stolen', false);
-  assert.equal((await req('GET', '/api/admin/integrations/providers', null, { cookie: ownerCookie })).status, 200);
+  // What the owner does get is their own Twilio card, and nothing about anyone else's.
+  const mine = await req('GET', '/api/admin/integrations/providers', null, { cookie: c.cookie });
+  assert.equal(mine.status, 200, JSON.stringify(mine.data));
+  assert.deepEqual(Object.keys(mine.data).sort(), ['mask', 'twilio']);
+  assert.equal(mine.data.twilio.ready, false);
+  assert.ok(mine.data.twilio.fields.every((f) => !f.set), 'a new company starts with no Twilio at all');
+  const all = await req('GET', '/api/admin/integrations/providers', null, { cookie: ownerCookie });
+  assert.equal(all.status, 200);
+  assert.ok(all.data.resend && all.data.push, 'the platform admin still sees the shared ones');
+});
+
+test('every company texts from its own Twilio account and never from another company\'s', async () => {
+  freshLimits(); stubTwilio();
+  const cfg = require('../src/lib/config');
+  const main = mainBizId();
+  const c = await freshCompany('owntwilio@test.dev', 'Own Twilio Co');
+  db.run("UPDATE businesses SET access = 'full' WHERE id = ?", c.id);
+
+  // Nothing platform-wide is ever used: a key in the environment or the shared table is ignored.
+  process.env.TWILIO_ACCOUNT_SID = 'AC' + 'e'.repeat(32);
+  process.env.TWILIO_FROM_NUMBER = '+15005550006';
+  db.run("INSERT OR REPLACE INTO app_settings (key, value, secret) VALUES ('TWILIO_ACCOUNT_SID', ?, 0)", 'AC' + 'f'.repeat(32));
+  cfg.invalidate();
+  assert.equal(smsLib.configured(c.id), false, 'no borrowing the platform or environment account');
+  assert.equal(smsLib.configured(main), true);
+  assert.throws(() => cfg.set('TWILIO_FROM_NUMBER', '+15005550006'), /belongs to a company/);
+  db.run("DELETE FROM app_settings WHERE key LIKE 'TWILIO_%'");
+  delete process.env.TWILIO_ACCOUNT_SID; delete process.env.TWILIO_FROM_NUMBER;
+  cfg.invalidate();
+  const auto = await req('POST', '/api/admin/automations', { name: 'Text', channel: 'sms', sms_body: 'hi', trigger: 'booking_created', active: true }, { cookie: c.cookie });
+  assert.equal(auto.status, 422, 'no texts until this company connects its own Twilio');
+  assert.match(auto.data.error, /not connected/i);
+
+  // It cannot connect the account, number or Messaging Service another company is already on.
+  const put = (b) => req('PUT', '/api/admin/integrations/providers/twilio', b, { cookie: c.cookie });
+  const sameAccount = await put({ TWILIO_ACCOUNT_SID: TEST_SID.toLowerCase(), TWILIO_AUTH_TOKEN: 'x', TWILIO_FROM_NUMBER: '+18325551111' });
+  assert.equal(sameAccount.status, 422, JSON.stringify(sameAccount.data));
+  assert.match(sameAccount.data.error, /already connected to Acme Events/);
+  assert.equal((await put({ TWILIO_ACCOUNT_SID: 'AC' + '1'.repeat(32), TWILIO_AUTH_TOKEN: 'x', TWILIO_FROM_NUMBER: '(832) 555-0000' })).status, 422, 'same number, written differently');
+  assert.equal((await put({ TWILIO_ACCOUNT_SID: 'not-a-sid' })).status, 422);
+  assert.equal(smsLib.configured(c.id), false, 'a refused save stores nothing');
+
+  // Its own account is accepted, and saving it changes nothing for the first company.
+  const otherSid = 'AC' + '1'.repeat(32);
+  const ok = await put({ TWILIO_ACCOUNT_SID: otherSid, TWILIO_AUTH_TOKEN: 'other_company_token', TWILIO_FROM_NUMBER: '+12815550111' });
+  assert.equal(ok.status, 200, JSON.stringify(ok.data));
+  assert.equal(ok.data.status.ready, true);
+  assert.ok(!JSON.stringify(ok.data).includes('other_company_token'));
+  assert.equal(smsLib.credsOf(main).sid, TEST_SID);
+  assert.equal(smsLib.credsOf(c.id).sid, otherSid);
+  assert.deepEqual(smsLib.businessesForAccount(otherSid), [c.id]);
+  assert.deepEqual(MSG.sharedTwilioAccounts(), {});
+
+  // A test text from each company leaves from that company's own number.
+  stubTwilio(c.id, { sid: otherSid, token: 'other_company_token', from: '+12815550111' });
+  const t2 = await req('POST', '/api/admin/integrations/providers/twilio/send-test', { to: '7135550142' }, { cookie: c.cookie });
+  assert.equal(t2.status, 200, JSON.stringify(t2.data));
+  assert.deepEqual([sentTexts.at(-1).businessId, sentTexts.at(-1).from], [c.id, '+12815550111']);
+  await req('POST', '/api/admin/integrations/providers/twilio/send-test', { to: '7135550142' }, { cookie: ownerCookie });
+  assert.deepEqual([sentTexts.at(-1).businessId, sentTexts.at(-1).from], [main, '+18325550000']);
+
+  // A STOP that arrives on the second company's account, signed with its token, opts the number
+  // out of that company only. Signed with the wrong company's token, it is refused.
+  const crypto2 = require('node:crypto');
+  const url = `${base}/api/public/sms/inbound`;
+  const sign = (params, token) => crypto2.createHmac('sha1', token).update(Buffer.from(Object.keys(params).sort().reduce((acc, k) => acc + k + params[k], url), 'utf8')).digest('base64');
+  const post = (params, token) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'X-Twilio-Signature': sign(params, token) }, body: new URLSearchParams(params).toString() });
+  const stop = { AccountSid: otherSid, From: '+17135550142', To: '+12815550111', Body: 'STOP', MessageSid: 'SM_own_1' };
+  assert.equal((await post(stop, 'twilio_test_token')).status, 403, 'the first company\'s token does not open the second company\'s webhook');
+  assert.equal((await post({ ...stop, AccountSid: 'AC' + '9'.repeat(32) }, 'other_company_token')).status, 403, 'an account no company uses');
+  assert.equal((await post(stop, 'other_company_token')).status, 200);
+  assert.equal(MSG.isOptedOut(c.id, '+17135550142'), true);
+  assert.equal(MSG.isOptedOut(main, '+17135550142'), false, 'the other company can still text them');
+  assert.equal(db.get("SELECT business_id FROM sms_log WHERE provider_sid = 'SM_own_1'").business_id, c.id);
+
+  // The platform admin's company list and the health log both say who is on which account.
+  const list = (await req('GET', '/api/admin/platform/companies', null, { cookie: ownerCookie })).data.companies;
+  assert.equal(list.find((x) => x.id === c.id).texting.twilio_account, 'AC...1111');
+  assert.equal(list.find((x) => x.id === main).texting.twilio_account, 'AC...0000');
+  assert.ok(!JSON.stringify(list).includes('other_company_token'));
+
+  db.run('DELETE FROM sms_optouts WHERE business_id = ?', c.id);
+  db.run('DELETE FROM business_credentials WHERE business_id = ?', c.id);
+  cfg.invalidate();
+  stubTwilio();
+});
+
+test('the old shared Twilio account moves to the company that was using it, once', async () => {
+  const cfg = require('../src/lib/config');
+  const main = mainBizId();
+  const saved = db.all("SELECT * FROM business_credentials WHERE key LIKE 'TWILIO_%'");
+  db.run("DELETE FROM business_credentials WHERE key LIKE 'TWILIO_%'");
+  const { encrypt } = require('../src/lib/security');
+  const sharedSid = 'AC' + 'a'.repeat(32);
+  db.run("INSERT OR REPLACE INTO app_settings (key, value, secret) VALUES ('TWILIO_ACCOUNT_SID', ?, 0)", sharedSid);
+  db.run("INSERT OR REPLACE INTO app_settings (key, value, secret) VALUES ('TWILIO_AUTH_TOKEN', ?, 1)", encrypt('shared_token_xyz'));
+  db.run("INSERT OR REPLACE INTO app_settings (key, value, secret) VALUES ('TWILIO_FROM_NUMBER', ?, 0)", '+18325551516');
+  db.run("INSERT INTO sms_log (business_id, direction, to_addr, body, status) VALUES (?, 'out', '+12145550199', 'migration marker', 'delivered')", main);
+  cfg.invalidate();
+
+  const moved = MSG.claimSharedTwilio();
+  assert.equal(moved.id, main, 'it goes to the company that has been texting from it');
+  assert.deepEqual(smsLib.credsOf(main), { sid: sharedSid, token: 'shared_token_xyz', from: '+18325551516', service: '' });
+  assert.equal(db.get("SELECT COUNT(*) c FROM app_settings WHERE key LIKE 'TWILIO_%'").c, 0, 'nothing is left platform-wide');
+  assert.match(db.get("SELECT value FROM business_credentials WHERE business_id = ? AND key = 'TWILIO_AUTH_TOKEN'", main).value, /^v1:/, 'still encrypted');
+  for (const { id } of db.all('SELECT id FROM businesses WHERE id != ?', main)) assert.equal(smsLib.configured(id), false, 'no other company can use it');
+  assert.equal(MSG.claimSharedTwilio(), null, 'a second boot changes nothing');
+
+  db.run("DELETE FROM sms_log WHERE body = 'migration marker'");
+  db.run("DELETE FROM business_credentials WHERE key LIKE 'TWILIO_%'");
+  for (const r of saved) db.run('INSERT INTO business_credentials (business_id, key, value, secret, updated_by, updated_at) VALUES (?,?,?,?,?,?)', r.business_id, r.key, r.value, r.secret, r.updated_by, r.updated_at);
+  cfg.invalidate();
+  stubTwilio();
 });
 
 test('a new company cannot take a domain, send as someone else, or text until approved', async () => {
@@ -3139,7 +3255,8 @@ async function withAnyHour(fn) {
     if (oldEnd === undefined) delete process.env.SMS_QUIET_END_HOUR; else process.env.SMS_QUIET_END_HOUR = oldEnd;
   }
 }
-const twilioPost = async (params) => {
+const twilioPost = async (given) => {
+  const params = { AccountSid: TEST_SID, ...given };
   const crypto2 = require('node:crypto');
   const url = `${base}/api/public/sms/inbound`;
   const sig = crypto2.createHmac('sha1', process.env.TWILIO_AUTH_TOKEN).update(Buffer.from(Object.keys(params).sort().reduce((acc, k) => acc + k + params[k], url), 'utf8')).digest('base64');
@@ -3870,7 +3987,7 @@ test('delivery reports update the text log, and plain-text emails are readable',
   const forged = await fetch(base + '/api/public/sms/status', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'MessageSid=SMdelivery1&MessageStatus=delivered' });
   assert.equal(forged.status, 403);
   stubTwilio();
-  const params = { MessageSid: 'SMdelivery1', MessageStatus: 'delivered' };
+  const params = { AccountSid: TEST_SID, MessageSid: 'SMdelivery1', MessageStatus: 'delivered' };
   const data = Object.keys(params).sort().reduce((acc, k) => acc + k + params[k], smsLib.statusUrl());
   const sig = require('node:crypto').createHmac('sha1', 'twilio_test_token').update(data).digest('base64');
   const real = await fetch(base + '/api/public/sms/status', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'X-Twilio-Signature': sig }, body: new URLSearchParams(params).toString() });

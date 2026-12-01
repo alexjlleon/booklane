@@ -1367,47 +1367,57 @@ module.exports = function adminRoutes(app) {
   });
 
   // ---------- Integrations: Twilio, Resend ----------
-  // These are the one shared set of keys the whole platform runs on, so only the platform admin
-  // sees or touches them. An owner of one company must never be able to swap them.
+  // Twilio is each company's own account: its owner connects it, and it is used for that company
+  // and no other. Resend and phone notifications are one shared set for the platform, so only the
+  // platform admin sees or touches those.
   app.get('/api/admin/integrations/providers', (req) => {
-    requirePlatformAdmin(req);
-    return providers.status();
+    requireRole('admin')(req);
+    return providers.status(bid(req), { platform: isPlatformAdmin(req.user) });
   });
 
   app.put('/api/admin/integrations/providers/:provider', (req) => {
-    requirePlatformAdmin(req);
-    requireRole('owner')(req);
     const provider = String(req.params.provider);
     if (!['twilio', 'resend', 'push'].includes(provider)) throw new HttpError(404, 'Unknown integration');
-    // Twilio and Resend are one shared set of keys for the platform.
-    const scoped = undefined;
+    if (provider !== 'twilio') requirePlatformAdmin(req);
+    requireRole('owner')(req);
+    const scoped = provider === 'twilio' ? bid(req) : undefined;
     const body = req.body || {};
     const allowed = new Set(appConfig.keysFor(provider));
     for (const key of Object.keys(body)) {
       if (key !== 'clear' && !allowed.has(key)) throw new HttpError(422, `${key} does not belong to ${provider}`);
     }
-    // A field left as the mask means "leave it alone"; an empty string clears it back to Railway.
+    if (provider === 'twilio') {
+      const sidIn = body.TWILIO_ACCOUNT_SID == null ? '' : String(body.TWILIO_ACCOUNT_SID).trim();
+      if (sidIn && sidIn !== appConfig.MASK && !sms.SID_RE.test(sidIn)) throw new HttpError(422, 'That does not look like a Twilio Account SID. It starts with AC and is 34 characters long.', { TWILIO_ACCOUNT_SID: 'Starts with AC, 34 characters' });
+      const clash = providers.twilioClash(scoped, body);
+      if (clash) throw new HttpError(422, clash.message, { [clash.key]: 'Already used by another company' });
+    }
+    // A field left as the mask means "leave it alone"; an empty string clears it.
     const changed = appConfig.applyPatch(body, { provider, userId: req.user.id, businessId: scoped });
     for (const key of (Array.isArray(body.clear) ? body.clear : [])) {
       if (allowed.has(key)) { appConfig.clear(key, scoped); changed.push(`${key} (cleared)`); }
     }
+    // A different account or token means the name Twilio gave the old one no longer applies.
+    if (provider === 'twilio' && changed.some((k) => /^TWILIO_(ACCOUNT_SID|AUTH_TOKEN)/.test(k))) appConfig.clear('TWILIO_ACCOUNT_NAME', scoped);
     if (changed.length) B.logActivity(bid(req), null, 'integration', `${provider} credentials updated by ${req.user.email}: ${changed.join(', ')}`);
-    return { ok: true, changed, status: providers.status()[provider] };
+    return { ok: true, changed, status: providers.status(bid(req), { platform: isPlatformAdmin(req.user) })[provider] };
   });
 
   app.post('/api/admin/integrations/providers/:provider/check', async (req) => {
-    requirePlatformAdmin(req);
+    const provider = String(req.params.provider);
+    if (provider !== 'twilio') requirePlatformAdmin(req);
+    requireRole('admin')(req);
     try {
-      return await providers.check(String(req.params.provider));
+      return await providers.check(provider, bid(req));
     } catch (e) {
       throw new HttpError(422, e.message);
     }
   });
 
   app.post('/api/admin/integrations/providers/:provider/send-test', async (req) => {
-    requirePlatformAdmin(req);
-    requireRole('admin')(req);
     const provider = String(req.params.provider);
+    if (provider !== 'twilio') requirePlatformAdmin(req);
+    requireRole('admin')(req);
     const business = B.byId(bid(req));
     const to = clampStr(String((req.body || {}).to || '').trim(), 160);
     try {
@@ -1457,7 +1467,7 @@ module.exports = function adminRoutes(app) {
       // Email-and-text automations may be switched on before texting is ready: the emails go out
       // and the texts start once texting is connected. Text-only ones would send nothing, so refuse.
       if (channel === 'sms' && !B.canText(B.byId(bid(req)))) throw new HttpError(422, 'Texting is not turned on for your company yet, so this cannot send texts.', { channel: 'Texts are not turned on' });
-      if (channel === 'sms' && !sms.configured()) throw new HttpError(422, 'Text messaging is not connected yet, so this cannot send texts.', { channel: 'Texts are not set up' });
+      if (channel === 'sms' && !sms.configured(bid(req))) throw new HttpError(422, 'Text messaging is not connected yet, so this cannot send texts.', { channel: 'Texts are not set up' });
     }
     return out;
   }
@@ -1478,10 +1488,10 @@ module.exports = function adminRoutes(app) {
       calendars: SESS.listCalendars(businessId, { includeInactive: true }).map((c) => ({ id: c.id, name: c.name, kind: c.kind })),
       services: db.all('SELECT name FROM services WHERE business_id = ? AND active = 1 ORDER BY sort, id', businessId).map((r) => r.name),
       sms: {
-        ready: sms.configured() && B.canText(B.byId(businessId)),
+        ready: sms.configured(businessId) && B.canText(B.byId(businessId)),
         locked: !B.canText(B.byId(businessId)),
         inbound_url: `${baseUrl()}/api/public/sms/inbound`,
-        needs: sms.configured() ? [] : ['TWILIO_ACCOUNT_SID', 'TWILIO_AUTH_TOKEN', 'TWILIO_FROM_NUMBER or TWILIO_MESSAGING_SERVICE_SID'],
+        needs: sms.configured(businessId) ? [] : ['TWILIO_ACCOUNT_SID', 'TWILIO_AUTH_TOKEN', 'TWILIO_FROM_NUMBER or TWILIO_MESSAGING_SERVICE_SID'],
       },
     };
   });
@@ -1581,7 +1591,7 @@ module.exports = function adminRoutes(app) {
     return {
       added: made.length,
       automations: list.filter((a) => made.includes(a.id)),
-      texting_ready: sms.configured() && B.canText(B.byId(bid(req))),
+      texting_ready: sms.configured(bid(req)) && B.canText(B.byId(bid(req))),
     };
   });
 
@@ -1593,7 +1603,7 @@ module.exports = function adminRoutes(app) {
       WHERE m.business_id = ? AND u.is_resource = 0 ORDER BY u.name`, businessId);
     return {
       enabled: !!cfg.enabled, after_min: cfg.after_min ?? 10,
-      texting_ready: sms.configured() && B.canText(b),
+      texting_ready: sms.configured(b.id) && B.canText(b),
       missing_phone: hosts.filter((h) => !sms.normalizeNumber(h.phone)).map((h) => h.name),
       sample: MSG.hostCheckText({ start_utc: new Date(Date.now() - 3600000).toISOString(), name: 'Dana Ruiz', event_type_id: 0 }, b, { timezone: b.timezone }),
     };

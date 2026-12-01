@@ -14,32 +14,57 @@ const { sendEmail, layout } = require('../lib/email');
 
 const fields = (provider, bizId) => config.keysFor(provider).map((k) => config.describe(k, bizId));
 
-function twilioShape() {
+// Twilio is each company's own account, so everything here is about one business.
+function twilioShape(bizId) {
+  const c = sms.credsOf(bizId);
   const missing = [];
-  if (!config.get('TWILIO_ACCOUNT_SID')) missing.push('TWILIO_ACCOUNT_SID');
-  if (!config.get('TWILIO_AUTH_TOKEN')) missing.push('TWILIO_AUTH_TOKEN');
-  if (!config.get('TWILIO_FROM_NUMBER') && !config.get('TWILIO_MESSAGING_SERVICE_SID')) missing.push('TWILIO_FROM_NUMBER or TWILIO_MESSAGING_SERVICE_SID');
+  if (!c.sid) missing.push('TWILIO_ACCOUNT_SID');
+  if (!c.token) missing.push('TWILIO_AUTH_TOKEN');
+  if (!c.from && !c.service) missing.push('TWILIO_FROM_NUMBER or TWILIO_MESSAGING_SERVICE_SID');
+  const count = (sql) => db.get(sql, bizId);
   return {
     provider: 'twilio',
     name: 'Twilio',
-    what: 'Sends the text messages your automations schedule.',
-    ready: sms.configured(),
+    what: 'Sends the text messages your automations schedule, from this company\'s own Twilio account. No other company uses it.',
+    ready: sms.configured(bizId),
     missing,
-    fields: fields('twilio'),
+    account_name: config.own('TWILIO_ACCOUNT_NAME', bizId) || null,
+    fields: fields('twilio', bizId),
     webhook: {
       url: `${baseUrl()}/api/public/sms/inbound`,
       label: 'Set this as "A message comes in" on your number, so replies and STOP requests reach us.',
-      received: db.get("SELECT COUNT(*) c FROM sms_log WHERE direction = 'in'").c,
+      received: count("SELECT COUNT(*) c FROM sms_log WHERE direction = 'in' AND business_id = ?").c,
     },
     activity: {
-      sent_7d: db.get("SELECT COUNT(*) c FROM sms_log WHERE direction = 'out' AND status != 'failed' AND created_at >= datetime('now','-7 day')").c,
-      segments_7d: db.get("SELECT COALESCE(SUM(segments),0) s FROM sms_log WHERE direction = 'out' AND status != 'failed' AND created_at >= datetime('now','-7 day')").s || 0,
-      failed_7d: db.get("SELECT COUNT(*) c FROM sms_log WHERE status = 'failed' AND created_at >= datetime('now','-7 day')").c,
-      optouts: db.get('SELECT COUNT(*) c FROM sms_optouts').c,
+      sent_7d: count("SELECT COUNT(*) c FROM sms_log WHERE business_id = ? AND direction = 'out' AND status != 'failed' AND created_at >= datetime('now','-7 day')").c,
+      segments_7d: count("SELECT COALESCE(SUM(segments),0) s FROM sms_log WHERE business_id = ? AND direction = 'out' AND status != 'failed' AND created_at >= datetime('now','-7 day')").s || 0,
+      failed_7d: count("SELECT COUNT(*) c FROM sms_log WHERE business_id = ? AND status = 'failed' AND created_at >= datetime('now','-7 day')").c,
+      optouts: count('SELECT COUNT(*) c FROM sms_optouts WHERE business_id = ?').c,
     },
     // Worth saying out loud: a working key is not the same as deliverable texts in the US.
     note: 'US business texting also needs A2P 10DLC brand and campaign registration in Twilio. Until that is approved, carriers filter the messages even though Twilio accepts them.',
   };
+}
+
+/**
+ * Refuse a Twilio account, number or Messaging Service that another company already uses. Called
+ * before saving, so two companies can never end up texting from the same place.
+ */
+function twilioClash(bizId, patch) {
+  const labels = { TWILIO_ACCOUNT_SID: 'Twilio account', TWILIO_FROM_NUMBER: 'number', TWILIO_MESSAGING_SERVICE_SID: 'Messaging Service' };
+  for (const [key, label] of Object.entries(labels)) {
+    if (!(key in (patch || {}))) continue;
+    let want = String(patch[key] == null ? '' : patch[key]).trim();
+    if (!want || want === config.MASK) continue;
+    if (key === 'TWILIO_FROM_NUMBER') want = sms.normalizeNumber(want) || want;
+    const rows = db.all('SELECT c.value, b.name FROM business_credentials c JOIN businesses b ON b.id = c.business_id WHERE c.key = ? AND c.business_id != ?', key, bizId);
+    const hit = rows.find((r) => {
+      const have = String(r.value || '').trim();
+      return (key === 'TWILIO_FROM_NUMBER' ? (sms.normalizeNumber(have) || have) : have).toLowerCase() === want.toLowerCase();
+    });
+    if (hit) return { key, message: `That ${label} is already connected to ${hit.name}. Each company needs its own Twilio account.` };
+  }
+  return null;
 }
 
 /**
@@ -107,11 +132,11 @@ function pushShape() {
   };
 }
 
-function status() {
+/** Twilio for this company; Resend and phone notifications too when the platform admin is asking. */
+function status(bizId, { platform = true } = {}) {
   return {
-    twilio: twilioShape(),
-    resend: resendShape(),
-    push: pushShape(),
+    twilio: twilioShape(bizId),
+    ...(platform ? { resend: resendShape(), push: pushShape() } : {}),
     mask: config.MASK,
   };
 }
@@ -138,19 +163,21 @@ function resendRequest(path) {
   });
 }
 
-async function checkTwilio() {
-  if (!config.get('TWILIO_ACCOUNT_SID') || !config.get('TWILIO_AUTH_TOKEN')) return { ok: false, message: 'Account SID and auth token are both needed.' };
+async function checkTwilio(bizId) {
+  const c = sms.credsOf(bizId);
+  if (!c.sid || !c.token) return { ok: false, message: 'Account SID and auth token are both needed.' };
   try {
-    const acct = await sms.account();
-    const out = { ok: true, message: `Connected to ${acct.friendly_name || acct.sid} (${acct.status}).`, details: { status: acct.status, type: acct.type || null } };
-    const number = config.get('TWILIO_FROM_NUMBER');
-    if (number) {
-      const found = await sms.lookupNumber(number);
+    const acct = await sms.account(bizId);
+    // Remember what Twilio calls the account, so it is plain which account this company is on.
+    if (acct.friendly_name) { try { config.set('TWILIO_ACCOUNT_NAME', String(acct.friendly_name).slice(0, 120), null, bizId); } catch { /* a note, nothing more */ } }
+    const out = { ok: true, message: `Connected to ${acct.friendly_name || acct.sid} (${acct.status}).`, details: { account: acct.friendly_name || acct.sid, status: acct.status, type: acct.type || null } };
+    if (c.from) {
+      const found = await sms.lookupNumber(bizId, c.from);
       const hit = (found.incoming_phone_numbers || [])[0];
-      if (!hit) out.warning = `${number} is not a number on this Twilio account, so texts will be rejected.`;
-      else if (hit.capabilities && hit.capabilities.sms === false) out.warning = `${number} cannot send SMS.`;
-      else out.message += ` ${number} is ready to send.`;
-    } else if (config.get('TWILIO_MESSAGING_SERVICE_SID')) {
+      if (!hit) out.warning = `${c.from} is not a number on this Twilio account, so texts will be rejected.`;
+      else if (hit.capabilities && hit.capabilities.sms === false) out.warning = `${c.from} cannot send SMS.`;
+      else out.message += ` ${c.from} is ready to send.`;
+    } else if (c.service) {
       out.message += ' Using a Messaging Service.';
     }
     if (acct.status && acct.status !== 'active') out.warning = `This Twilio account is ${acct.status}.`;
@@ -193,10 +220,10 @@ async function checkPush() {
 
 const CHECKS = { twilio: checkTwilio, resend: checkResend, push: checkPush };
 
-async function check(provider) {
+async function check(provider, bizId) {
   const fn = CHECKS[provider];
   if (!fn) throw new Error('Unknown integration');
-  return { provider, ...(await fn()) };
+  return { provider, ...(await fn(bizId)) };
 }
 
 // ---------------------------------------------------------------- send a test
@@ -219,7 +246,7 @@ async function sendTestSms(business, to) {
   const number = sms.normalizeNumber(to);
   if (!number) throw new Error('That does not look like a mobile number.');
   const body = `Test message from ${business.name}. Texting is connected. Reply STOP to opt out.`;
-  const r = await sms.sendSms({ to: number, body });
+  const r = await sms.sendSms({ businessId: business.id, to: number, body });
   db.run('INSERT INTO sms_log (business_id, direction, to_addr, body, status, provider_sid, segments) VALUES (?,?,?,?,?,?,?)',
     business.id, 'out', number, `[test] ${body}`, r.status || 'sent', r.sid, r.segments);
   return { ok: true, to: number, segments: r.segments };
@@ -235,5 +262,5 @@ async function sendTestPush(user) {
 
 module.exports = {
   status, check, checkTwilio, checkResend, sendTestPush,
-  sendTestEmail, sendTestSms, resendDomainStatus,
+  sendTestEmail, sendTestSms, resendDomainStatus, twilioClash,
 };
