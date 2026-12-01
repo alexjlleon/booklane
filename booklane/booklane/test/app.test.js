@@ -2810,6 +2810,106 @@ test('a customer can invite guests, who get invites but never the manage link', 
   assert.equal((await req('POST', `/api/public/bookings/${off.data.token}/guests`, { emails: ['x@example.com'] })).status, 403);
 });
 
+test('a booking page can always invite the business\'s own people', async () => {
+  const cookie = await signup('always@test.dev', 'Always Co');
+  const me = await req('GET', '/api/admin/auth/me', null, { cookie });
+  const slug = me.data.business.slug, bizId = me.data.business.id, uid = me.data.user.id;
+  const et = db.get('SELECT id FROM event_types WHERE business_id = ? AND slug = ?', bizId, 'discovery-call');
+  const stored = () => db.json(db.get('SELECT settings FROM event_types WHERE id = ?', et.id).settings, {}).always_invite;
+  const set = (v) => req('PATCH', `/api/admin/event-types/${et.id}`, { always_invite: v }, { cookie });
+  const sent = (to) => db.all("SELECT * FROM email_log WHERE business_id = ? AND (', ' || to_addr || ',') LIKE ? ORDER BY id", bizId, `%, ${to},%`);
+  const settle = async (check) => { for (let i = 0; i < 100 && !check(); i++) await new Promise((r) => setTimeout(r, 10)); };
+
+  // A bad address, a name with no address, and too many are refused; nothing is stored.
+  assert.equal((await set([{ name: 'Jen', email: 'nope' }])).status, 422);
+  assert.equal((await set([{ name: 'Jen', email: '' }])).status, 422);
+  assert.equal((await set(Array.from({ length: 11 }, (_, i) => ({ email: `p${i}@example.com` })))).status, 422);
+  assert.equal(stored(), undefined);
+
+  // Stored lower-cased, without repeats or empty rows.
+  assert.equal((await set([{ name: ' Jen  Venues ', email: 'Jen@Example.com' }, { name: '', email: 'alex@example.com' }, { email: 'jen@example.com' }, { name: '', email: '' }])).status, 200);
+  assert.deepEqual(stored(), [{ email: 'jen@example.com', name: 'Jen Venues' }, { email: 'alex@example.com', name: '' }]);
+  // A save from a screen that does not know about the list leaves it alone.
+  assert.equal((await req('PATCH', `/api/admin/event-types/${et.id}`, { guest_label: 'Bring someone' }, { cookie })).status, 200);
+  assert.equal(stored().length, 2);
+
+  // Customers never see who is on the list.
+  for (const url of [`/api/public/b/${slug}`, `/api/public/b/${slug}/e/discovery-call`, `/b/${slug}/discovery-call`, `/b/${slug}`]) {
+    const r = await req('GET', url);
+    assert.ok(!JSON.stringify(r.data).includes('jen@example.com'), `${url} must not expose the always-invite list`);
+  }
+
+  // With the team's new-booking email switched off, the always-invited still hear about it.
+  const biz = db.get('SELECT settings FROM businesses WHERE id = ?', bizId);
+  const bs = db.json(biz.settings, {}); bs.notifications = { ...(bs.notifications || {}), notify_on_booking: false };
+  db.run('UPDATE businesses SET settings = ? WHERE id = ?', JSON.stringify(bs), bizId);
+
+  db.run('INSERT INTO calendar_connections (user_id, provider, account_email, access_token, refresh_token, expires_at) VALUES (?,?,?,?,?,?)', uid, 'google', 'g@test.dev',
+    require('../src/lib/security').encrypt('live'), require('../src/lib/security').encrypt('refresh'), Date.now() + 3600000);
+  const realFetch = global.fetch;
+  const saved = [process.env.GOOGLE_CLIENT_ID, process.env.GOOGLE_CLIENT_SECRET];
+  process.env.GOOGLE_CLIENT_ID = 'cid'; process.env.GOOGLE_CLIENT_SECRET = 'secret';
+  const calls = [];
+  global.fetch = async (url, opts = {}) => {
+    if (String(url).includes('googleapis.com')) {
+      if (opts.body && String(url).includes('/events')) calls.push({ method: opts.method, body: JSON.parse(opts.body) });
+      return new Response(JSON.stringify(String(url).includes('freeBusy') ? { calendars: {} } : { id: 'ev-' + calls.length, items: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    return realFetch(url, opts);
+  };
+  try {
+    const day = nextWeekday(4);
+    const slots = (await req('GET', `/api/public/b/${slug}/e/discovery-call/slots?from=${day}&to=${day}&tz=America/Chicago`)).data.days[day];
+    const contact = { first_name: 'Tara', last_name: 'Tour', email: 'tara@example.com', phone: '5555550100' };
+    const ok = await req('POST', `/api/public/b/${slug}/e/discovery-call/book`, { start: slots[0], timezone: 'America/Chicago', contact, guests: ['pal@example.com', 'alex@example.com'] });
+    assert.equal(ok.status, 200, JSON.stringify(ok.data));
+    const bk = () => db.get('SELECT * FROM bookings WHERE token = ?', ok.data.token);
+    assert.deepEqual(db.json(bk().always_invited, []), stored());
+    assert.deepEqual(db.json(bk().guests, []), ['pal@example.com', 'alex@example.com'], 'they do not count against, or change, the customer\'s guests');
+
+    // On the host's calendar event: customer, their guests, then the always-invited, nobody twice.
+    const made = calls.find((c) => c.method === 'POST');
+    assert.ok(made, 'the calendar event was created');
+    assert.deepEqual(made.body.attendees.map((a) => a.email), ['tara@example.com', 'pal@example.com', 'alex@example.com', 'jen@example.com']);
+
+    await settle(() => sent('jen@example.com').length);
+    const mail = sent('jen@example.com')[0];
+    assert.match(mail.subject, /^New booking: Tara Tour/);
+    assert.match(mail.html, /Always invited/);
+    assert.match(mail.to_addr, /alex@example\.com/);
+    assert.ok(!mail.to_addr.includes('always@test.dev'), 'the team inbox stays off when its setting is off');
+    // The customer's confirmation does not list them.
+    await settle(() => sent('tara@example.com').length);
+    assert.ok(!sent('tara@example.com')[0].html.includes('jen@example.com'));
+
+    // Changing the page later does not rewrite a call already booked.
+    assert.equal((await set([])).status, 200);
+    assert.deepEqual(stored(), []);
+    const moved = await req('POST', `/api/public/bookings/${ok.data.token}/reschedule`, { start: slots[1], timezone: 'America/Chicago' });
+    assert.equal(moved.status, 200, JSON.stringify(moved.data));
+    assert.ok(calls.filter((c) => c.method === 'POST')[1].body.attendees.some((a) => a.email === 'jen@example.com'));
+    await settle(() => sent('jen@example.com').length === 2);
+    assert.match(sent('jen@example.com')[1].subject, /^Rescheduled/);
+    await req('POST', `/api/public/bookings/${ok.data.token}/cancel`, {});
+    await settle(() => sent('jen@example.com').length === 3);
+    assert.match(sent('jen@example.com')[2].subject, /^Cancelled/);
+
+    const list = await req('GET', '/api/admin/bookings?scope=all', null, { cookie });
+    const row = (list.data || []).find((b) => b.token === ok.data.token);
+    if (row) assert.equal(row.always_invited.length, 2);
+
+    // A page with nobody on the list books exactly as before.
+    const plain = await req('POST', `/api/public/b/${slug}/e/discovery-call/book`, { start: slots[2], timezone: 'America/Chicago', contact: { ...contact, email: 'plain@example.com' } });
+    assert.equal(plain.status, 200, JSON.stringify(plain.data));
+    assert.deepEqual(db.json(db.get('SELECT always_invited FROM bookings WHERE token = ?', plain.data.token).always_invited, []), []);
+  } finally {
+    global.fetch = realFetch;
+    [process.env.GOOGLE_CLIENT_ID, process.env.GOOGLE_CLIENT_SECRET] = saved;
+    if (saved[0] === undefined) delete process.env.GOOGLE_CLIENT_ID;
+    if (saved[1] === undefined) delete process.env.GOOGLE_CLIENT_SECRET;
+  }
+});
+
 test('guests get the day-before reminder even when automations remind the customer', async () => {
   const cookie = await signup('remind@test.dev', 'Remind Co');
   const me = await req('GET', '/api/admin/auth/me', null, { cookie });

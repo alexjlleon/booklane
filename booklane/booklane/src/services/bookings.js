@@ -69,6 +69,35 @@ function mergeGuests(list, customerEmail, existing = []) {
   return out;
 }
 
+// ---------- Always invited: people the business puts on every booking of a page ----------
+// Set on the booking page (settings.always_invite) and copied onto each booking when it is made,
+// so a later change to the page never rewrites who was on a call already booked. They are the
+// business's own people: they go on the host's calendar event and get the team's emails, and they
+// do not count against the customer's guests.
+const MAX_ALWAYS = 10;
+function sanitizeInvitees(list) {
+  const out = [];
+  for (const raw of Array.isArray(list) ? list : []) {
+    const email = String((raw && typeof raw === 'object' ? raw.email : raw) || '').trim().toLowerCase();
+    const name = clampStr(String((raw && typeof raw === 'object' && raw.name) || '').replace(/[\r\n<>"]/g, ' ').replace(/\s+/g, ' ').trim(), 80) || '';
+    if (!email && !name) continue;
+    if (!isEmail(email)) throw new HttpError(422, email ? `"${email.slice(0, 80)}" is not a valid email address` : `Add an email address for ${name}`);
+    if (!out.some((p) => p.email === email)) out.push({ email, name });
+  }
+  if (out.length > MAX_ALWAYS) throw new HttpError(422, `A booking page can always invite up to ${MAX_ALWAYS} people.`);
+  return out;
+}
+const alwaysOf = (b) => db.json(b.always_invited, []);
+// Everyone on the calendar event besides the customer: their guests, then the always-invited.
+// Never the customer or the host twice.
+function eventGuests(b, hostId) {
+  const host = hostId ? db.get('SELECT email FROM users WHERE id = ?', hostId) : null;
+  const skip = new Set([String(b.email || '').toLowerCase(), String(host?.email || '').toLowerCase()]);
+  const out = [...guestsOf(b)];
+  for (const p of alwaysOf(b)) if (!skip.has(p.email) && !out.includes(p.email)) out.push(p.email);
+  return out;
+}
+
 function bookingView(b) {
   const et = hydrateEt(db.get('SELECT * FROM event_types WHERE id = ?', b.event_type_id));
   const business = B.byId(b.business_id);
@@ -153,17 +182,23 @@ async function sendBookingEmails(kind, booking, { oldHost, notifyCustomer = true
   const team = new Set(kind === 'reassigned' ? [] : B.teamEmails(business));
   if (host?.email) team.add(host.email);
   if (oldHost?.email) team.add(oldHost.email);
-  if (business.settings.notifications.notify_on_booking || kind !== 'created') {
+  // The always-invited are on the event itself, so they hear about it whatever the team setting is.
+  const always = alwaysOf(b);
+  const custom = String(b.email || '').toLowerCase();
+  const to = new Set(business.settings.notifications.notify_on_booking || kind !== 'created' ? team : []);
+  for (const p of always) if (p.email !== custom) to.add(p.email);
+  if (to.size) {
     await sendEmail({
-      to: [...team], businessId: business.id,
+      to: [...to], businessId: business.id,
       subject: `${kind === 'created' ? 'New booking' : kind === 'rescheduled' ? 'Rescheduled' : kind === 'reassigned' ? `Passed to ${host?.name}` : 'Cancelled'}: ${b.name} · ${T.formatDateTime(start, business.timezone, { weekday: 'short', month: 'short', year: undefined })}`,
       html: layout(business, {
         heading: kind === 'created' ? 'New call booked' : kind === 'rescheduled' ? 'A call was rescheduled' : kind === 'reassigned' ? `${esc(oldHost?.name || 'Someone')} passed this call to ${esc(host?.name || 'a teammate')}` : 'A call was cancelled',
-        body: rows([['Event', et?.name], ['When', T.formatDateTime(start, business.timezone)], ['Host', host?.name], ...(kind === 'reassigned' ? [['Was with', oldHost?.name], ['Note', b.handoff_note]] : []), ['Name', b.name], ['Email', b.email], ['Phone', b.phone], ['Guests', guests.join(', ')], ['Location', b.location],
+        body: rows([['Event', et?.name], ['When', T.formatDateTime(start, business.timezone)], ['Host', host?.name], ...(kind === 'reassigned' ? [['Was with', oldHost?.name], ['Note', b.handoff_note]] : []), ['Name', b.name], ['Email', b.email], ['Phone', b.phone], ['Guests', guests.join(', ')], ['Always invited', always.map((p) => p.name || p.email).join(', ')], ['Location', b.location],
           ['Reason', b.cancel_reason], ...L.answersToPairs(answers)]),
         cta: { label: 'Open in dashboard', url: B.linkFor(business, '/app#/bookings') },
       }),
-      attachments: [{ filename: 'invite.ics', content: ics }],
+      attachments: [{ filename: 'invite.ics', content: always.length ? buildIcs({ uid: bookingUid(b), start, end, summary, description: `Manage: ${B.linkFor(business, '/app#/bookings')}`, location: b.location,
+        organizerName: business.name, organizerEmail: host?.email, attendeeName: b.name, attendeeEmail: b.email, guests: eventGuests(b, b.host_user_id), cancelled: kind === 'cancelled', sequence: kind === 'rescheduled' || kind === 'reassigned' ? 1 : kind === 'cancelled' ? 2 : 0 }) : ics }],
     });
   }
 }
@@ -192,6 +227,9 @@ async function createBooking({ business, et, startIso, tz, contact = {}, answers
   // contact step, so that is the one their details are checked against.
   validateContact(contactEt || et, contact, business);
   const guestList = mergeGuests(guests, contact.email);
+  // A page saved with a bad list should still take bookings, so a broken entry is dropped here.
+  let always = [];
+  try { always = sanitizeInvitees(et.settings?.always_invite).filter((p) => p.email !== String(contact.email).trim().toLowerCase()); } catch (e) { console.error('[always invite]', e.message); }
   const hosts = await S.availableHostsAt(et, startMs, { restrictHostIds });
   if (!hosts.length) throw new HttpError(409, 'Sorry, that time was just taken. Please pick another time.');
   // Counted from the questions the person actually answered: this page's, the page that routed
@@ -208,14 +246,14 @@ async function createBooking({ business, et, startIso, tz, contact = {}, answers
 
   const bookingId = db.tx(() => {
     assertFree(et, hostId, startMs, endMs);
-    return db.run(`INSERT INTO bookings (business_id, event_type_id, host_user_id, lead_id, quote_id, token, start_utc, end_utc, invitee_tz, name, email, phone, location, place_id, answers, services_count, guests)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, business.id, et.id, hostId, lead?.id, quote?.id, t, new Date(startMs).toISOString(), new Date(endMs).toISOString(), tz,
-    clampStr(name, 160), String(contact.email).trim().toLowerCase(), clampStr(contact.phone, 40), PLACES.placeText(place, contact), place.id, JSON.stringify(cleanAnswers), servicesCount, JSON.stringify(guestList)).lastId;
+    return db.run(`INSERT INTO bookings (business_id, event_type_id, host_user_id, lead_id, quote_id, token, start_utc, end_utc, invitee_tz, name, email, phone, location, place_id, answers, services_count, guests, always_invited)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, business.id, et.id, hostId, lead?.id, quote?.id, t, new Date(startMs).toISOString(), new Date(endMs).toISOString(), tz,
+    clampStr(name, 160), String(contact.email).trim().toLowerCase(), clampStr(contact.phone, 40), PLACES.placeText(place, contact), place.id, JSON.stringify(cleanAnswers), servicesCount, JSON.stringify(guestList), JSON.stringify(always)).lastId;
   });
 
   const host = db.get('SELECT name FROM users WHERE id = ?', hostId);
   const ext = await calendars.createEvent(hostId, {
-    summary: `${et.name}: ${name || contact.email}`, start: startMs, end: endMs, attendeeEmail: contact.email, attendeeName: name, guests: guestList, timezone: tz,
+    summary: `${et.name}: ${name || contact.email}`, start: startMs, end: endMs, attendeeEmail: contact.email, attendeeName: name, guests: eventGuests({ email: contact.email, guests: JSON.stringify(guestList), always_invited: JSON.stringify(always) }, hostId), timezone: tz,
     location: PLACES.placeText(place, contact), locationType: place.type,
     description: [`Booked via ${business.name}`, contact.phone ? `Phone: ${contact.phone}` : '', ...L.answersToPairs(cleanAnswers).map(([k, v]) => `${k}: ${v}`),
       quote ? `Quote: ${B.linkFor(business, `/q/${quote.token}`)}` : '', `Manage: ${B.linkFor(business, '/app#/bookings')}`].filter(Boolean).join('\n'),
@@ -241,7 +279,7 @@ async function createBooking({ business, et, startIso, tz, contact = {}, answers
 
 function bookingPayload(b) {
   return { id: b.id, token: b.token, status: b.status, start: b.start_utc, end: b.end_utc, timezone: b.invitee_tz, name: b.name, email: b.email, phone: b.phone,
-    location: b.location, answers: db.json(b.answers, {}), event_type_id: b.event_type_id, host_user_id: b.host_user_id, guests: guestsOf(b), manage_url: B.linkFor(B.byId(b.business_id), `/booking/${b.token}`) };
+    location: b.location, answers: db.json(b.answers, {}), event_type_id: b.event_type_id, host_user_id: b.host_user_id, guests: guestsOf(b), always_invited: alwaysOf(b), manage_url: B.linkFor(B.byId(b.business_id), `/booking/${b.token}`) };
 }
 
 async function cancelBooking(booking, reason, by = 'invitee') {
@@ -299,7 +337,7 @@ async function rescheduleBooking(booking, startIso, tz) {
   });
   for (const ext of oldExternal) await calendars.deleteEvent(ext);
   const b = db.get('SELECT * FROM bookings WHERE id = ?', booking.id);
-  const ext = await calendars.createEvent(hostId, { summary: `${et.name}: ${b.name || b.email}`, start: startMs, end: endMs, attendeeEmail: b.email, attendeeName: b.name, guests: guestsOf(b),
+  const ext = await calendars.createEvent(hostId, { summary: `${et.name}: ${b.name || b.email}`, start: startMs, end: endMs, attendeeEmail: b.email, attendeeName: b.name, guests: eventGuests(b, hostId),
     timezone: b.invitee_tz, location: b.location, locationType: PLACES.placeFor(et, b.place_id).type, description: `Rescheduled booking. Manage: ${B.linkFor(B.byId(b.business_id), '/app#/bookings')}` });
   if (ext) db.run('UPDATE bookings SET external_events = ?, location = CASE WHEN ? IS NOT NULL THEN ? ELSE location END WHERE id = ?', JSON.stringify([ext]), ext.join_url, ext.join_url, b.id);
   const business = B.byId(b.business_id);
@@ -336,7 +374,7 @@ async function reassignBooking(booking, newHostId, { note, notifyCustomer = true
   });
   for (const ext of oldExternal) await calendars.deleteEvent(ext);
   const b = db.get('SELECT * FROM bookings WHERE id = ?', booking.id);
-  const ext = await calendars.createEvent(newHostId, { summary: `${et.name}: ${b.name || b.email}`, start: startMs, end: endMs, attendeeEmail: b.email, attendeeName: b.name, guests: guestsOf(b),
+  const ext = await calendars.createEvent(newHostId, { summary: `${et.name}: ${b.name || b.email}`, start: startMs, end: endMs, attendeeEmail: b.email, attendeeName: b.name, guests: eventGuests(b, newHostId),
     timezone: b.invitee_tz, location: b.location, locationType: PLACES.placeFor(et, b.place_id).type, description: `Passed on by ${oldHost?.name || 'a teammate'}.${cleanNote ? ` Note: ${cleanNote}` : ''} Manage: ${B.linkFor(B.byId(b.business_id), '/app#/bookings')}` });
   if (ext) db.run('UPDATE bookings SET external_events = ?, location = CASE WHEN ? IS NOT NULL THEN ? ELSE location END WHERE id = ?', JSON.stringify([ext]), ext.join_url, ext.join_url, b.id);
   const after = db.get('SELECT * FROM bookings WHERE id = ?', booking.id);
@@ -353,7 +391,7 @@ function assertGuestsEditable(booking) {
 }
 
 async function syncGuestsToCalendar(b) {
-  for (const ext of db.json(b.external_events, [])) await calendars.updateAttendees(ext, { attendeeEmail: b.email, attendeeName: b.name, guests: guestsOf(b) });
+  for (const ext of db.json(b.external_events, [])) await calendars.updateAttendees(ext, { attendeeEmail: b.email, attendeeName: b.name, guests: eventGuests(b, b.host_user_id) });
 }
 
 // The host hears about it because the people on their call changed. The rest of the team does not.
@@ -425,4 +463,4 @@ async function sendReminders() {
   }
 }
 
-module.exports = { createBooking, cancelBooking, deleteBookings, rescheduleBooking, reassignBooking, addGuests, removeGuest, guestsAllowed, guestsOf, nounOf, MAX_GUESTS, sendReminders, hydrateEt, bookingPayload, bookingView, validateContact };
+module.exports = { createBooking, cancelBooking, deleteBookings, rescheduleBooking, reassignBooking, addGuests, removeGuest, guestsAllowed, guestsOf, alwaysOf, sanitizeInvitees, MAX_ALWAYS, nounOf, MAX_GUESTS, sendReminders, hydrateEt, bookingPayload, bookingView, validateContact };

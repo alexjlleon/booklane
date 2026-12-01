@@ -85,6 +85,11 @@
             ${A.toggle('active', et.active, 'Page is live')}
             ${A.toggle('allow_guests', !(et.settings && et.settings.allow_guests === false), 'Let customers invite guests')}
             ${A.field('Guest invite heading', `<input class="input" data-bind="guest_label" maxlength="60" value="${esc((et.settings && et.settings.guest_label) || '')}" placeholder="Invite someone to this call">`, 'Shown above the guest box on the customer\'s booking page, like Invite someone to your consultation. Leave it empty for Invite someone to this call.')}
+            <div class="panel" id="always-invite" style="padding:12px;margin:14px 0 0;background:var(--bg-soft)">
+              <div class="panel-head" style="margin-bottom:8px"><div><b>Always invite</b><p class="desc" style="margin:0">Your own people who should be on every booking from this page. They are added to the calendar event and get the booking, reschedule and cancellation emails. Customers never see this list.</p></div>
+                <button type="button" class="btn btn-ghost btn-sm" data-add-invitee>+ Add person</button></div>
+              <div id="invitee-list" class="stack" style="gap:8px"></div>
+            </div>
           </div>
           <div class="panel"><div class="panel-head"><div><h2>Form steps</h2><p class="desc" style="margin:0">Every step autosaves as a lead. Put Contact info early to capture more people who drop off.</p></div>
             <div class="row">${isNew ? '<button class="btn btn-ghost btn-sm" data-template="quick">Use the short date-first form</button>' : ''}<button class="btn btn-ghost btn-sm" data-add-step>+ Questions step</button><button class="btn btn-ghost btn-sm" data-add-availability>+ Date check</button></div></div><div id="steps" class="stack"></div></div>
@@ -137,7 +142,23 @@
         </div>`).join('');
       }
       renderPlaces();
+      // Always invite: the business's own people on every booking of this page.
+      et.settings = et.settings || {};
+      const invitees = (et.settings.always_invite || []).map((p) => ({ name: p.name || '', email: p.email || '' }));
+      const inviteesEl = $('#invitee-list', root);
+      function renderInvitees() {
+        inviteesEl.innerHTML = invitees.length ? invitees.map((p, i) => `<div class="row" data-ii="${i}" style="gap:8px;align-items:center;flex-wrap:wrap">
+          <input class="input" data-if="name" value="${esc(p.name)}" placeholder="Name" maxlength="80" style="flex:1;min-width:120px" aria-label="Name">
+          <input class="input" data-if="email" type="email" value="${esc(p.email)}" placeholder="name@company.com" maxlength="254" style="flex:2;min-width:180px" aria-label="Email address">
+          <button type="button" class="btn btn-ghost btn-sm" data-del-invitee aria-label="Remove ${esc(p.name || p.email || 'this person')}">Remove</button></div>`).join('')
+          : '<p class="muted small" style="margin:0">Nobody yet. Only the host and the customer are on these bookings.</p>';
+      }
+      renderInvitees();
+      inviteesEl.addEventListener('input', (e) => { const f = e.target.dataset.if; if (f) invitees[Number(e.target.closest('[data-ii]').dataset.ii)][f] = e.target.value; });
       root.addEventListener('click', (e) => {
+        if (e.target.closest('[data-add-invitee]')) { if (invitees.length >= 10) return A.toast('A booking page can always invite up to 10 people', true); invitees.push({ name: '', email: '' }); renderInvitees(); const rows = $$('[data-if="name"]', inviteesEl); rows[rows.length - 1].focus(); }
+        const rmInv = e.target.closest('[data-del-invitee]');
+        if (rmInv) { invitees.splice(Number(rmInv.closest('[data-ii]').dataset.ii), 1); renderInvitees(); }
         if (e.target.closest('[data-add-place]')) { et.location_options.push({ id: '', type: 'zoom', label: '', note: '', value: '' }); renderPlaces(); }
         const rm = e.target.closest('[data-remove-place]');
         if (rm) { et.location_options.splice(Number(rm.closest('[data-pi]').dataset.pi), 1); renderPlaces(); }
@@ -251,6 +272,7 @@
         if (e.target.closest('[data-save]')) {
           const body = Object.assign({}, A.collect($('#basics', root)), A.collect($('#limits', root)), A.collect($('#hosts', root)), A.collect($('#filing', root)));
           body.location_options = et.location_options;
+          body.always_invite = invitees.map((p) => ({ name: p.name.trim(), email: p.email.trim() })).filter((p) => p.name || p.email);
           body.location_type = (et.location_options[0] || {}).type || 'phone';
           body.location_value = (et.location_options[0] || {}).value || '';
           body.min_notice_min = Math.round(Number($('#notice', root).value || 0) * 60);

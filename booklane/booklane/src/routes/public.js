@@ -51,7 +51,7 @@ function publicEventType(et, teamsById) {
     // labels still come from here, so a renamed single option reads the way the business wrote it.
     places: places.map(PLACES.publicPlace),
     location_label: places[0].label, location_value: places[0].type === 'in_person' ? places[0].value : null,
-    max_days_ahead: et.max_days_ahead, color: et.color, steps: et.steps, hosts, settings: et.settings,
+    max_days_ahead: et.max_days_ahead, color: et.color, steps: et.steps, hosts, settings: { ...et.settings, always_invite: undefined },
     style: FSTYLE.bookingStyle(et.settings),
     booking_type_id: et.booking_type_id || null,
     // The team is shown on the card, so the customer can see who runs this without it deciding how

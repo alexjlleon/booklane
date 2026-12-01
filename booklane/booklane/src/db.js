@@ -323,6 +323,9 @@ for (const sql of [
   'ALTER TABLE bookings ADD COLUMN handoff_note TEXT',
   // Email addresses of the people the customer invited to the call, as a JSON list.
   "ALTER TABLE bookings ADD COLUMN guests TEXT NOT NULL DEFAULT '[]'",
+  // The business's own people who were put on this booking by its page's "Always invite" list,
+  // as a JSON list of { email, name }, copied at booking time.
+  "ALTER TABLE bookings ADD COLUMN always_invited TEXT NOT NULL DEFAULT '[]'",
   // Which shared template an automation was added from (see services/message-templates.js), so the
   // library can show it as added. NULL for automations written from scratch.
   'ALTER TABLE message_automations ADD COLUMN template_key TEXT',
