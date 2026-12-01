@@ -1525,9 +1525,11 @@ module.exports = function adminRoutes(app) {
       WHERE id = ? AND business_id = ?`,
     f.name, f.channel, f.kind, f.trigger, f.offset_min, f.event_type_ids, f.calendar_ids, f.service_match,
     f.match_mode, f.skip_if_rebooked, f.subject, f.body_html, f.sms_body, f.active, f.team_id, f.skip_if_late, f.calls_only, existing.id, bid(req));
-    // Timing, conditions or wording may have changed, so anything not yet sent is stale. A change
-    // to the team label (or the name) alone sends nothing differently, so the queue is left alone.
-    const sends = ['channel', 'kind', 'trigger', 'offset_min', 'event_type_ids', 'calendar_ids', 'service_match', 'match_mode', 'skip_if_rebooked', 'skip_if_late', 'calls_only', 'subject', 'body_html', 'sms_body', 'active'];
+    // A queued message is rendered from the automation when it goes out, so a wording change
+    // (subject or body) reaches everything still waiting without touching the queue. Only a
+    // change to when it sends, who gets it, or how makes what is queued stale. The team label
+    // and the name send nothing differently either.
+    const sends = ['channel', 'kind', 'trigger', 'offset_min', 'event_type_ids', 'calendar_ids', 'service_match', 'match_mode', 'skip_if_rebooked', 'skip_if_late', 'calls_only', 'active'];
     const changed = sends.some((k) => String(f[k] ?? '') !== String(existing[k] ?? ''));
     const dropped = changed ? db.run("UPDATE scheduled_messages SET status = 'cancelled', skip_reason = 'the automation was edited' WHERE automation_id = ? AND status = 'queued'", existing.id).changes : 0;
     const out = MSG.listAutomations(bid(req)).find((a) => a.id === existing.id);
@@ -1670,6 +1672,25 @@ module.exports = function adminRoutes(app) {
     requireRole('admin')(req);
     const r = db.run("UPDATE scheduled_messages SET status = 'cancelled', skip_reason = 'cancelled by hand' WHERE id = ? AND business_id = ? AND status = 'queued'", int(req.params.id), bid(req));
     if (!r.changes) throw new HttpError(409, 'That message has already gone out or was cancelled.');
+    return { ok: true };
+  });
+
+  // Put back a message that was cancelled by hand or dropped by an automation edit. It keeps its
+  // original due time (one already past goes out on the next run), and everything is re-checked
+  // at send time. Refused once the appointment has started for a booked/before message.
+  app.post('/api/admin/messages/:id/restore', (req) => {
+    requireRole('admin')(req);
+    const m = db.get(`SELECT m.id, m.channel, a.active, a.trigger, a.channel a_channel, b.status b_status, b.start_utc
+      FROM scheduled_messages m
+      LEFT JOIN message_automations a ON a.id = m.automation_id
+      LEFT JOIN bookings b ON b.id = m.booking_id
+      WHERE m.id = ? AND m.business_id = ? AND m.status = 'cancelled'`, int(req.params.id), bid(req));
+    if (!m) throw new HttpError(409, 'That message is not cancelled, so there is nothing to put back.');
+    if (!m.trigger || !m.active) throw new HttpError(409, 'Its automation is switched off or deleted.');
+    if (m.a_channel !== 'both' && m.a_channel !== m.channel) throw new HttpError(409, 'Its automation no longer sends on this channel.');
+    if (m.b_status !== 'confirmed') throw new HttpError(409, 'The booking is no longer confirmed.');
+    if (['booked', 'before'].includes(m.trigger) && new Date(m.start_utc).getTime() <= Date.now()) throw new HttpError(409, 'The appointment has already started.');
+    db.run("UPDATE scheduled_messages SET status = 'queued', skip_reason = NULL, last_error = NULL WHERE id = ? AND status = 'cancelled'", m.id);
     return { ok: true };
   });
 
