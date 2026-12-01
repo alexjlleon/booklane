@@ -167,7 +167,7 @@ function listCompanies() {
       (SELECT COUNT(*) FROM memberships m WHERE m.business_id = b.id AND m.status = 'active') people
     FROM businesses b
     LEFT JOIN users u ON u.id = (SELECT m.user_id FROM memberships m WHERE m.business_id = b.id AND m.role = 'owner' ORDER BY m.rowid LIMIT 1)
-    ORDER BY b.id DESC`);
+    ORDER BY b.id DESC`).map((c) => ({ ...c, texting: require('./messaging').twilioSummary(c.id) }));
 }
 
 module.exports = { consume, sendVerification, sendReset, markVerified, listCompanies, deletionPlan, deleteAccount, issueHandoff };

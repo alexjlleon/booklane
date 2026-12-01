@@ -135,7 +135,7 @@ function pageUrl(business, rest = '') {
 /** A link that is not under /b/ (a booking's manage page, a quote, the admin), on this company's domain. */
 const linkFor = (business, path) => `${baseFor(business)}${path.startsWith('/') ? path : `/${path}`}`;
 
-// Texts go out on the platform's one Twilio account, so they are for approved companies only.
+// Texting is for approved companies only, and each one sends from its own Twilio account (lib/sms).
 const canText = (business) => !!business && business.access === 'full' && !business.suspended_at;
 // Public pages open once the owner has confirmed their email, and close if the company is suspended.
 const isLive = (business) => !!business && !!business.activated && !business.suspended_at;

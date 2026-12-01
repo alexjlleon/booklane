@@ -12,14 +12,18 @@ const { encrypt, decrypt } = require('./security');
 
 // Every credential the app knows about. `secret: true` means encrypt it and never show it again.
 const KEYS = {
-  TWILIO_ACCOUNT_SID: { secret: false, provider: 'twilio', label: 'Account SID' },
-  TWILIO_AUTH_TOKEN: { secret: true, provider: 'twilio', label: 'Auth token' },
-  TWILIO_FROM_NUMBER: { secret: false, provider: 'twilio', label: 'From number' },
-  TWILIO_MESSAGING_SERVICE_SID: { secret: false, provider: 'twilio', label: 'Messaging Service SID' },
+  // Twilio belongs to one company, never to the platform: every company texts from its own Twilio
+  // account, so `own: true` keys are only ever read and written for a business (see `own()`).
+  TWILIO_ACCOUNT_SID: { secret: false, provider: 'twilio', label: 'Account SID', own: true },
+  TWILIO_AUTH_TOKEN: { secret: true, provider: 'twilio', label: 'Auth token', own: true },
+  TWILIO_FROM_NUMBER: { secret: false, provider: 'twilio', label: 'From number', own: true },
+  TWILIO_MESSAGING_SERVICE_SID: { secret: false, provider: 'twilio', label: 'Messaging Service SID', own: true },
+  // What Twilio calls the account, noted after a successful check so the right account is obvious.
+  TWILIO_ACCOUNT_NAME: { secret: false, provider: 'twilio_meta', label: 'Twilio account name', own: true },
   RESEND_API_KEY: { secret: true, provider: 'resend', label: 'API key' },
   EMAIL_FROM: { secret: false, provider: 'resend', label: 'Send from' },
   // Phone app notifications. Apple's are sent straight to APNs with a .p8 key; Android's go through
-  // Firebase Cloud Messaging with a service account. Both are platform-wide, like Twilio and Resend.
+  // Firebase Cloud Messaging with a service account. Both are platform-wide, like Resend.
   APNS_KEY_ID: { secret: false, provider: 'push', label: 'Apple key ID' },
   APNS_TEAM_ID: { secret: false, provider: 'push', label: 'Apple team ID' },
   APNS_PRIVATE_KEY: { secret: true, provider: 'push', label: 'Apple .p8 key' },
@@ -67,9 +71,19 @@ function get(name, businessId) {
   return env ? String(env) : '';
 }
 
+/**
+ * A value that belongs to one business and nothing else: no platform default, no environment.
+ * Used for Twilio, so one company can never text from another company's account.
+ */
+function own(name, businessId) {
+  if (!businessId) return '';
+  return all(businessId).get(name) || '';
+}
+
 /** Where the value came from: 'business', 'app', 'env', or null when unset. */
 function source(name, businessId) {
   if (businessId && all(businessId).get(name)) return 'business';
+  if (KEYS[name] && KEYS[name].own) return null;
   if (all().get(name)) return 'app';
   return process.env[name] ? 'env' : null;
 }
@@ -86,7 +100,7 @@ function hint(value) {
 
 /** What the admin screen is allowed to know about one credential. */
 function describe(name, businessId) {
-  const value = get(name, businessId);
+  const value = KEYS[name] && KEYS[name].own ? own(name, businessId) : get(name, businessId);
   return {
     key: name,
     label: KEYS[name] ? KEYS[name].label : name,
@@ -99,6 +113,7 @@ function describe(name, businessId) {
 
 function set(name, value, userId, businessId) {
   if (!KEYS[name]) throw new Error(`Unknown setting ${name}`);
+  if (KEYS[name].own && !businessId) throw new Error(`${name} belongs to a company, not to the platform`);
   const clean = String(value == null ? '' : value).trim();
   if (!clean) return clear(name, businessId);
   const secret = KEYS[name].secret ? 1 : 0;
@@ -158,4 +173,4 @@ function readNote(key) {
   try { return JSON.parse(row.value); } catch { return null; }
 }
 
-module.exports = { KEYS, MASK, get, set, clear, source, describe, hint, applyPatch, keysFor, invalidate, note, readNote };
+module.exports = { KEYS, MASK, get, own, set, clear, source, describe, hint, applyPatch, keysFor, invalidate, note, readNote };

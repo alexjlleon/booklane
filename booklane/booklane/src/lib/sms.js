@@ -12,11 +12,26 @@ const { baseUrl } = require('./util');
 // Twilio reports back here as each text is delivered, or is not (carrier filtering, a landline).
 const statusUrl = () => `${baseUrl()}/api/public/sms/status`;
 
-const sid = () => (config.get('TWILIO_ACCOUNT_SID') || '').trim();
-const authToken = () => (config.get('TWILIO_AUTH_TOKEN') || '').trim();
-const fromNumber = () => (config.get('TWILIO_FROM_NUMBER') || '').trim();
-const messagingService = () => (config.get('TWILIO_MESSAGING_SERVICE_SID') || '').trim();
-const configured = () => /^AC[0-9a-f]{32}$/i.test(sid()) && !!authToken() && !!(fromNumber() || messagingService());
+// Every company texts from its own Twilio account. Nothing here reads a platform-wide key or the
+// environment, so a company with no Twilio of its own simply cannot text; it never borrows another's.
+const credsOf = (businessId) => ({
+  sid: (config.own('TWILIO_ACCOUNT_SID', businessId) || '').trim(),
+  token: (config.own('TWILIO_AUTH_TOKEN', businessId) || '').trim(),
+  from: (config.own('TWILIO_FROM_NUMBER', businessId) || '').trim(),
+  service: (config.own('TWILIO_MESSAGING_SERVICE_SID', businessId) || '').trim(),
+});
+const SID_RE = /^AC[0-9a-f]{32}$/i;
+const complete = (c) => SID_RE.test(c.sid) && !!c.token && !!(c.from || c.service);
+const configured = (businessId) => complete(credsOf(businessId));
+const sender = (businessId) => { const c = credsOf(businessId); return c.service || c.from; };
+
+/** Which companies text from this Twilio account. One, unless something is badly wrong. */
+function businessesForAccount(accountSid) {
+  const want = String(accountSid || '').trim().toLowerCase();
+  if (!want) return [];
+  const db = require('../db');
+  return db.all("SELECT business_id FROM business_credentials WHERE key = 'TWILIO_ACCOUNT_SID' AND lower(trim(value)) = ? ORDER BY business_id", want).map((r) => r.business_id);
+}
 
 class SmsError extends Error {
   constructor(message, { status, code } = {}) { super(message); this.status = status; this.code = code; }
@@ -62,11 +77,11 @@ function segmentInfo(text) {
   return { encoding: 'GSM-7', units, segments: Math.max(1, Math.ceil(units / per)) };
 }
 
-function request(path, params, { timeoutMs = 20000, method = 'POST' } = {}) {
+function request(creds, path, params, { timeoutMs = 20000, method = 'POST' } = {}) {
   const body = method === 'GET' ? '' : Object.entries(params || {})
     .filter(([, v]) => v !== undefined && v !== null && v !== '')
     .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`).join('&');
-  const auth = Buffer.from(`${sid()}:${authToken()}`).toString('base64');
+  const auth = Buffer.from(`${creds.sid}:${creds.token}`).toString('base64');
   return new Promise((resolve, reject) => {
     const req = https.request({
       host: API_HOST, port: 443, method, path,
@@ -92,26 +107,27 @@ function request(path, params, { timeoutMs = 20000, method = 'POST' } = {}) {
   });
 }
 
-/** Send one text. Returns { sid, status, segments }. */
-async function sendSms({ to, body, statusCallback }) {
-  if (!configured()) throw new SmsError('Text messaging is not set up yet.', { code: 'not_configured' });
+/** Send one text from this company's own Twilio account. Returns { sid, status, segments, from }. */
+async function sendSms({ businessId, to, body, statusCallback }) {
+  const c = credsOf(businessId);
+  if (!complete(c)) throw new SmsError('Text messaging is not set up for this company yet.', { code: 'not_configured' });
   const number = normalizeNumber(to);
   if (!number) throw new SmsError('That does not look like a mobile number.', { code: 'bad_number' });
   const text = String(body || '').trim();
   if (!text) throw new SmsError('The message is empty.', { code: 'empty' });
   const params = { To: number, Body: text.slice(0, 1600), StatusCallback: statusCallback || (/^https:/.test(statusUrl()) ? statusUrl() : undefined) };
   // A Messaging Service handles number pools and 10DLC registration, so prefer it when present.
-  if (messagingService()) params.MessagingServiceSid = messagingService();
-  else params.From = fromNumber();
-  const r = await request(`/2010-04-01/Accounts/${encodeURIComponent(sid())}/Messages.json`, params);
-  return { sid: r.sid, status: r.status, segments: segmentInfo(text).segments, to: number };
+  if (c.service) params.MessagingServiceSid = c.service;
+  else params.From = c.from;
+  const r = await request(c, `/2010-04-01/Accounts/${encodeURIComponent(c.sid)}/Messages.json`, params);
+  return { sid: r.sid, status: r.status, segments: segmentInfo(text).segments, to: number, from: c.service || c.from };
 }
 
 /**
  * Verify an inbound Twilio request. Twilio signs the full URL plus the sorted POST body with the
  * auth token, so a forged "STOP" from anywhere else fails here.
  */
-function verifyWebhook(url, params, signatureHeader, token = authToken()) {
+function verifyWebhook(url, params, signatureHeader, token) {
   if (!token) throw new SmsError('Twilio auth token is not set.', { code: 'no_token' });
   if (!signatureHeader) throw new SmsError('Missing signature', { code: 'bad_signature' });
   const data = Object.keys(params || {}).sort().reduce((acc, k) => acc + k + params[k], String(url));
@@ -135,10 +151,25 @@ const keywordOf = (body) => {
 };
 
 /** Where one text stands now: { status, error_code, error_message }. */
-const fetchMessage = (messageSid) => request(`/2010-04-01/Accounts/${encodeURIComponent(sid())}/Messages/${encodeURIComponent(messageSid)}.json`, null, { method: 'GET' });
+/**
+ * Verify a Twilio webhook and say which company it belongs to. Twilio names the account on every
+ * request (AccountSid); the signature is then checked with that company's own auth token, so a
+ * request signed by one company's account can never be read as another's.
+ */
+function verifyForAccount(url, params, signatureHeader) {
+  const ids = businessesForAccount(params && params.AccountSid);
+  if (!ids.length) throw new SmsError('No company uses that Twilio account', { code: 'unknown_account' });
+  let last = null;
+  for (const id of ids) {
+    try { verifyWebhook(url, params, signatureHeader, credsOf(id).token); return id; } catch (e) { last = e; }
+  }
+  throw last;
+}
+
+const fetchMessage = (businessId, messageSid) => { const c = credsOf(businessId); return request(c, `/2010-04-01/Accounts/${encodeURIComponent(c.sid)}/Messages/${encodeURIComponent(messageSid)}.json`, null, { method: 'GET' }); };
 
 /** Read-only calls used by the connection check. */
-const account = () => request(`/2010-04-01/Accounts/${encodeURIComponent(sid())}.json`, null, { method: 'GET' });
-const lookupNumber = (number) => request(`/2010-04-01/Accounts/${encodeURIComponent(sid())}/IncomingPhoneNumbers.json?PhoneNumber=${encodeURIComponent(number)}`, null, { method: 'GET' });
+const account = (businessId) => { const c = credsOf(businessId); return request(c, `/2010-04-01/Accounts/${encodeURIComponent(c.sid)}.json`, null, { method: 'GET' }); };
+const lookupNumber = (businessId, number) => { const c = credsOf(businessId); return request(c, `/2010-04-01/Accounts/${encodeURIComponent(c.sid)}/IncomingPhoneNumbers.json?PhoneNumber=${encodeURIComponent(number)}`, null, { method: 'GET' }); };
 
-module.exports = { SmsError, configured, sendSms, normalizeNumber, segmentInfo, verifyWebhook, keywordOf, fromNumber, messagingService, accountSid: sid, account, lookupNumber, fetchMessage, statusUrl };
+module.exports = { SmsError, SID_RE, configured, credsOf, sender, businessesForAccount, sendSms, normalizeNumber, segmentInfo, verifyWebhook, verifyForAccount, keywordOf, account, lookupNumber, fetchMessage, statusUrl };

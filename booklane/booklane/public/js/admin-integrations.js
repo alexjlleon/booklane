@@ -1,4 +1,5 @@
-/* The Twilio and Resend cards on the Integrations tab.
+/* The Twilio and Resend cards on the Integrations tab. Twilio is this company's own account;
+   Resend and phone notifications are platform-wide and only the platform admin gets those cards.
    Secrets are never sent to this page: a saved key arrives as a masked tail, and leaving the mask
    in place on save means "leave it alone". */
 (function () {
@@ -22,8 +23,8 @@
   // Rendered into a placeholder on the existing Integrations tab.
   A.renderProviders = async function renderProviders(host) {
     if (!host) return;
-    // Twilio and Resend are shared by the whole platform, so a company's owner has nothing to set here.
-    if (!A.me.platform_admin) { host.innerHTML = ''; return; }
+    // Every company connects its own Twilio account here. Hosts have nothing to set.
+    if (!['owner', 'admin'].includes((A.me.business || {}).role)) { host.innerHTML = ''; return; }
     host.innerHTML = '<div class="panel"><div class="empty-state"><span class="spinner"></span></div></div>';
     let s;
     try {
@@ -81,6 +82,9 @@
         <button type="button" class="btn btn-ghost btn-sm" data-copy="${esc(p.webhook.url)}">Copy</button></div>
         <div class="help">${esc(p.webhook.label || '')}</div></div>` : '';
 
+    const own = p.provider === 'twilio' ? `<div class="small" style="margin-bottom:12px">${p.account_name
+      ? `This company texts from the Twilio account <b>${esc(p.account_name)}</b>.`
+      : (p.ready ? 'Press <b>Check connection</b> to see which Twilio account this is.' : 'Connect this company\'s own Twilio account. Each company has its own, and no two companies can use the same one.')}</div>` : '';
     const testRow = p.provider === 'push' ? `<div class="row" style="gap:8px;align-items:flex-end;flex-wrap:wrap">
           <button type="button" class="btn btn-ghost" data-check="push">Check connection</button>
           <button type="button" class="btn btn-ghost" data-sendtest="push" ${p.ready ? '' : 'disabled title="Finish setting this up first"'}>Send a test to my phones</button>
@@ -94,6 +98,7 @@
     return `<div class="panel" data-provider="${p.provider}">
       <div class="panel-head"><div><h2>${esc(p.name)} ${stateBadge(p)}</h2><p class="desc" style="margin:0">${esc(p.what)}</p></div></div>
       ${missing}
+      ${own}
       ${p.note ? `<div class="small muted" style="margin-bottom:12px">${esc(p.note)}</div>` : ''}
       <div class="stack">${p.fields.map((f) => field(f, mask)).join('')}${webhook}</div>
       <div class="row between" style="margin-top:14px">
@@ -145,6 +150,8 @@
           const details = r.details ? `<div class="small muted" style="margin-top:6px">${Object.entries(r.details).map(([k, v]) => `${esc(A.label(k))}: <b>${esc(String(v))}</b>`).join(' · ')}</div>` : '';
           const warn = r.warning ? `<div class="small" style="color:#b7791f;margin-top:6px"><b>Worth knowing: </b>${esc(r.warning)}</div>` : '';
           show(provider, r.ok, r.message, details + warn);
+          // The check also notes which Twilio account this is; show it on the card next time.
+          if (provider === 'twilio' && r.ok && !A.cache.providers.twilio.account_name) { const kept = resultBox(provider).innerHTML; await A.renderProviders(host); resultBox(provider).innerHTML = kept; }
         } catch (err) { show(provider, false, err.message); } finally { check.disabled = false; }
         return;
       }

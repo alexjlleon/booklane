@@ -223,7 +223,9 @@ if (require.main === module) {
   CATALOG_REPAIR.repairAll();
   const port = Number(process.env.PORT) || 3000;
   try { MSG.refreshUntouchedCopies(); } catch (e) { console.error('[templates]', e.message); }
+  try { MSG.claimSharedTwilio(); } catch (e) { console.error('[twilio]', e.message); }
   MSG.logSmsHealth();
+  MSG.noteTwilioAccountNames().then((n) => { if (n) MSG.logSmsHealth(); }).catch(() => {});
   http.createServer(app.handler).listen(port, () => {
     console.log(`${APP_NAME} running on ${baseUrl()} (port ${port})`);
     setInterval(runJobs, Number(process.env.JOB_INTERVAL_MS) || 60000).unref();
