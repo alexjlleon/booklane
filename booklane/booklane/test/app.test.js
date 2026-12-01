@@ -2987,6 +2987,24 @@ test('the old shared Twilio account moves to the company that was using it, once
   db.run("INSERT INTO sms_log (business_id, direction, to_addr, body, status) VALUES (?, 'out', '+12145550199', 'migration marker', 'delivered')", main);
   cfg.invalidate();
 
+  // A named owner wins over the text history, and a name that matches no company moves nothing.
+  process.env.TWILIO_SHARED_OWNER = 'no-such-company';
+  assert.equal(MSG.claimSharedTwilio(), null, 'an unknown owner is never guessed at');
+  assert.equal(db.get("SELECT COUNT(*) c FROM business_credentials WHERE key LIKE 'TWILIO_%'").c, 0);
+  assert.equal(db.get("SELECT COUNT(*) c FROM app_settings WHERE key LIKE 'TWILIO_%'").c, 3, 'the shared account waits for the right owner');
+  const quiet = db.get('SELECT id, slug FROM businesses WHERE id != ? ORDER BY id LIMIT 1', main);
+  if (quiet) {
+    process.env.TWILIO_SHARED_OWNER = quiet.slug;
+    assert.equal(MSG.claimSharedTwilio().id, quiet.id, 'the named company gets it, even though another sent more texts');
+    assert.equal(smsLib.configured(main), false);
+    db.run("DELETE FROM business_credentials WHERE key LIKE 'TWILIO_%'");
+    db.run("INSERT OR REPLACE INTO app_settings (key, value, secret) VALUES ('TWILIO_ACCOUNT_SID', ?, 0)", sharedSid);
+    db.run("INSERT OR REPLACE INTO app_settings (key, value, secret) VALUES ('TWILIO_AUTH_TOKEN', ?, 1)", encrypt('shared_token_xyz'));
+    db.run("INSERT OR REPLACE INTO app_settings (key, value, secret) VALUES ('TWILIO_FROM_NUMBER', ?, 0)", '+18325551516');
+    cfg.invalidate();
+  }
+  delete process.env.TWILIO_SHARED_OWNER;
+
   const moved = MSG.claimSharedTwilio();
   assert.equal(moved.id, main, 'it goes to the company that has been texting from it');
   assert.deepEqual(smsLib.credsOf(main), { sid: sharedSid, token: 'shared_token_xyz', from: '+18325551516', service: '' });

@@ -678,8 +678,16 @@ function claimSharedTwilio() {
   const shared = Object.fromEntries(names.map((n) => [n, config.get(n)]).filter(([, v]) => v));
   let moved = null;
   if (shared.TWILIO_ACCOUNT_SID && shared.TWILIO_AUTH_TOKEN && !db.get("SELECT 1 x FROM business_credentials WHERE key = 'TWILIO_ACCOUNT_SID'")) {
-    const owner = db.get(`SELECT b.id, b.name FROM businesses b
+    // Whose account it really is cannot always be told from the text history: a company that only
+    // borrowed the shared account may have sent the most. TWILIO_SHARED_OWNER names the true owner
+    // by its page link (e.g. magnolia-bells). If it names no company, nothing moves, and nobody
+    // texts until that is put right; guessing here would hand one company's account to another.
+    const named = String(process.env.TWILIO_SHARED_OWNER || '').trim();
+    const owner = named
+      ? db.get('SELECT id, name FROM businesses WHERE slug = ?', named)
+      : db.get(`SELECT b.id, b.name FROM businesses b
       ORDER BY (SELECT COUNT(*) FROM sms_log l WHERE l.business_id = b.id AND l.direction = 'out') DESC, b.id LIMIT 1`);
+    if (named && !owner) console.error(`[twilio] TWILIO_SHARED_OWNER is "${named}" but no company has that page link; the shared Twilio account was not given to anyone`);
     if (owner) {
       for (const [k, v] of Object.entries(shared)) config.set(k, v, null, owner.id);
       moved = owner;
