@@ -15,6 +15,8 @@ const { sendEmail, layout } = require('../lib/email');
 const sms = require('../lib/sms');
 const config = require('../lib/config');
 const B = require('./business');
+const UP = require('./uploads');
+const fs = require('fs');
 
 const QUIET_START = () => int(process.env.SMS_QUIET_START_HOUR, 8, 0, 23);   // do not text before
 const QUIET_END = () => int(process.env.SMS_QUIET_END_HOUR, 21, 1, 24);      // or after
@@ -104,6 +106,61 @@ function prettyLocation(location) {
 function smsText(template, ctx) {
   const r = render(template, ctx);
   return { text: r.text.replace(/[ \t]{2,}/g, ' ').replace(/ +([.,!?])/g, '$1').trim(), unknown: r.unknown };
+}
+
+// ---------------------------------------------------------------- attachments
+
+// Twilio takes 5MB for a whole picture message, words included, so leave a little room.
+const PICTURE_MAX_BYTES = 4.5 * 1024 * 1024;
+const ATTACH_ON = ['both', 'email', 'sms'];
+const ATTACHMENT_RE = /^\/u\/(\d+)\/([0-9a-f]{24}\.(png|jpg|gif|pdf))$/;
+
+/** A safe file name for an email attachment, always ending in the file's real type. */
+function attachmentName(name, ext) {
+  const base = String(name || '').replace(/\.[A-Za-z0-9]{1,5}$/, '').replace(/[^\w .()-]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
+  return `${base || 'attachment'}.${ext}`;
+}
+
+/**
+ * The file an automation sends along, or null when it has none (or the file is gone, or it is
+ * another company's). `email` and `sms` say which messages carry it.
+ */
+function attachmentOf(a, business) {
+  const m = ATTACHMENT_RE.exec(String((a && a.attachment_url) || ''));
+  if (!m || !business || Number(m[1]) !== Number(business.id)) return null;
+  const hit = UP.resolve(m[1], m[2]);
+  if (!hit) return null;
+  const on = ATTACH_ON.includes(a.attachment_on) ? a.attachment_on : 'both';
+  let bytes = 0;
+  try { bytes = fs.statSync(hit.file).size; } catch { return null; }
+  return {
+    path: m[0], file: hit.file, type: hit.type, ext: m[3], bytes, on,
+    name: attachmentName(a.attachment_name, m[3]), picture: m[3] !== 'pdf',
+    email: on !== 'sms', sms: on !== 'email',
+    // The customer's link is on the company's own domain; Twilio collects from the platform's.
+    link: B.linkFor(business, m[0]), fetch_url: `${baseUrl()}${m[0]}`,
+  };
+}
+
+/**
+ * A text ready to send: the words, and how its attachment travels. A picture goes inside the
+ * text itself (a picture message) to US and Canadian numbers; a PDF, a picture too big for that,
+ * or a number elsewhere gets a link on the last line instead. `mode` is 'picture', 'link' or null.
+ */
+function textFor(a, ctx, to) {
+  const r = smsText(a.sms_body, ctx);
+  const att = r.text ? attachmentOf(a, ctx._business) : null;
+  if (!att || !att.sms) return { text: r.text, unknown: r.unknown, mediaUrl: null, mode: null };
+  const picture = att.picture && att.bytes <= PICTURE_MAX_BYTES && /^https:\/\//.test(att.fetch_url) && (!to || String(to).startsWith('+1'));
+  if (picture) return { text: r.text, unknown: r.unknown, mediaUrl: att.fetch_url, mode: 'picture' };
+  return { text: `${r.text}\n${att.link}`, unknown: r.unknown, mediaUrl: null, mode: 'link' };
+}
+
+/** The attachment as the email sender wants it, or nothing. */
+function emailAttachments(a, business) {
+  const att = attachmentOf(a, business);
+  if (!att || !att.email) return undefined;
+  try { return [{ filename: att.name, content: fs.readFileSync(att.file) }]; } catch { return undefined; }
 }
 
 /** Everything a template can refer to, for one booking. */
@@ -383,17 +440,17 @@ async function sendOne(msg) {
         db.run("UPDATE scheduled_messages SET status = 'skipped', skip_reason = ? WHERE id = ?", 'they replied STOP', msg.id);
         return 'skipped';
       }
-      const body = smsText(a.sms_body, ctx).text;
+      const { text: body, mediaUrl } = textFor(a, ctx, msg.to_addr);
       if (!body) throw new Error('The text came out empty');
-      const r = await sms.sendSms({ businessId: business.id, to: msg.to_addr, body });
-      db.run('INSERT INTO sms_log (business_id, direction, to_addr, from_addr, body, status, provider_sid, segments) VALUES (?,?,?,?,?,?,?,?)',
-        business.id, 'out', msg.to_addr, r.from || sms.sender(business.id), body, r.status || 'sent', r.sid, r.segments);
+      const r = await sms.sendSms({ businessId: business.id, to: msg.to_addr, body, mediaUrl });
+      db.run('INSERT INTO sms_log (business_id, direction, to_addr, from_addr, body, status, provider_sid, segments, media_url) VALUES (?,?,?,?,?,?,?,?,?)',
+        business.id, 'out', msg.to_addr, r.from || sms.sender(business.id), body, r.status || 'sent', r.sid, r.segments, mediaUrl || null);
       db.run("UPDATE scheduled_messages SET status = 'sent', sent_at = datetime('now'), body = ?, last_error = NULL WHERE id = ?", body, msg.id);
       return 'sent';
     }
     const subject = render(a.subject || `${ctx.session} with ${business.name}`, ctx).text;
     const html = emailHtml(business, a, ctx);
-    const r = await sendEmail({ to: msg.to_addr, businessId: business.id, fromName: business.name, replyTo: business.email, subject, html });
+    const r = await sendEmail({ to: msg.to_addr, businessId: business.id, fromName: business.name, replyTo: business.email, subject, html, attachments: emailAttachments(a, business) });
     if (r.status === 'failed') throw new Error(r.error || 'the email provider rejected it');
     db.run("UPDATE scheduled_messages SET status = 'sent', sent_at = datetime('now'), subject = ?, body = ?, last_error = NULL WHERE id = ?", subject, html, msg.id);
     return 'sent';
@@ -406,7 +463,7 @@ async function sendOne(msg) {
       fatal ? msg.send_after : Date.now() + attempts * 5 * 60000, msg.id);
     if (msg.channel === 'sms') {
       db.run('INSERT INTO sms_log (business_id, direction, to_addr, body, status, error) VALUES (?,?,?,?,?,?)',
-        business.id, 'out', msg.to_addr, render(a.sms_body, ctx).text, 'failed', clampStr(e.message, 300));
+        business.id, 'out', msg.to_addr, textFor(a, ctx, msg.to_addr).text, 'failed', clampStr(e.message, 300));
     }
     return fatal ? 'failed' : 'retry';
   }
@@ -455,7 +512,8 @@ function preview(business, a, { bookingId } = {}) {
   const ctx = booking ? contextFor(booking) : sampleContext(business);
   const subject = render(auto.subject || '', ctx);
   const emailBody = auto.body_html ? render(auto.body_html, ctx, { html: true }) : { text: '', unknown: [] };
-  const smsBody = auto.sms_body ? smsText(auto.sms_body, ctx) : { text: '', unknown: [] };
+  const smsBody = auto.sms_body ? textFor(auto, ctx) : { text: '', unknown: [], mode: null };
+  const att = attachmentOf(auto, business);
   const unknown = [...new Set([...subject.unknown, ...emailBody.unknown, ...smsBody.unknown])];
   const seg = sms.segmentInfo(smsBody.text);
   return {
@@ -464,7 +522,13 @@ function preview(business, a, { bookingId } = {}) {
     subject: subject.text,
     email_html: auto.body_html ? emailHtml(business, auto, ctx) : '',
     sms_text: smsBody.text,
-    sms: { encoding: seg.encoding, characters: seg.units, segments: seg.segments },
+    // A picture message is billed as one message, not by the segment.
+    sms: { encoding: seg.encoding, characters: seg.units, segments: smsBody.mode === 'picture' ? 1 : seg.segments, picture: smsBody.mode === 'picture' },
+    attachment: att ? {
+      name: att.name, url: att.path, type: att.type, bytes: att.bytes, picture: att.picture, on: att.on,
+      email: att.email && !!auto.body_html && auto.channel !== 'sms',
+      sms: att.sms && !!smsBody.text && auto.channel !== 'email' ? smsBody.mode : null,
+    } : null,
     due_example: describeTiming(auto),
     unknown_variables: unknown,
   };
@@ -496,16 +560,16 @@ async function sendTest(business, a, { to, channel }) {
     if (!B.canText(business)) throw new Error('Texting is not turned on for this company yet.');
     const number = sms.normalizeNumber(to);
     if (!number) throw new Error('Enter a mobile number to test with.');
-    const body = smsText(auto.sms_body, ctx).text;
+    const { text: body, mediaUrl, mode } = textFor(auto, ctx, number);
     if (!body) throw new Error('Write the text first.');
-    const r = await sms.sendSms({ businessId: business.id, to: number, body });
-    db.run('INSERT INTO sms_log (business_id, direction, to_addr, body, status, provider_sid, segments) VALUES (?,?,?,?,?,?,?)',
-      business.id, 'out', number, `[test] ${body}`, r.status || 'sent', r.sid, r.segments);
-    return { channel: 'sms', to: number, segments: r.segments };
+    const r = await sms.sendSms({ businessId: business.id, to: number, body, mediaUrl });
+    db.run('INSERT INTO sms_log (business_id, direction, to_addr, body, status, provider_sid, segments, media_url) VALUES (?,?,?,?,?,?,?,?)',
+      business.id, 'out', number, `[test] ${body}`, r.status || 'sent', r.sid, r.segments, mediaUrl || null);
+    return { channel: 'sms', to: number, segments: r.segments, attachment: mode };
   }
   if (!isEmail(to)) throw new Error('Enter an email address to test with.');
   const subject = `[Test] ${render(auto.subject || 'Your booking', ctx).text}`;
-  const r = await sendEmail({ to, businessId: business.id, fromName: business.name, replyTo: business.email, subject, html: emailHtml(business, auto, ctx) });
+  const r = await sendEmail({ to, businessId: business.id, fromName: business.name, replyTo: business.email, subject, html: emailHtml(business, auto, ctx), attachments: emailAttachments(auto, business) });
   if (r.status === 'failed') throw new Error(r.error || 'the email provider rejected it');
   return { channel: 'email', to, status: r.status };
 }
@@ -924,7 +988,8 @@ function listAutomations(businessId) {
         SUM(CASE WHEN status = 'sent' THEN 1 ELSE 0 END) sent,
         SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) failed
       FROM scheduled_messages WHERE automation_id = ?`, a.id) || {};
-    return { ...a, active: !!a.active, skip_if_rebooked: !!a.skip_if_rebooked, skip_if_late: !!a.skip_if_late, calls_only: !!a.calls_only, timing: describeTiming(a),
+    const att = attachmentOf(a, { id: businessId });
+    return { ...a, attachment: att ? { name: att.name, url: att.path, type: att.type, bytes: att.bytes, picture: att.picture, on: att.on } : null, active: !!a.active, skip_if_rebooked: !!a.skip_if_rebooked, skip_if_late: !!a.skip_if_late, calls_only: !!a.calls_only, timing: describeTiming(a),
       queued: counts.queued || 0, sent: counts.sent || 0, failed: counts.failed || 0 };
   });
 }
@@ -961,5 +1026,5 @@ module.exports = {
   recordSmsStatus, reconcileSmsStatuses, smsHealth, logSmsHealth, smsText,
   twilioSummary, sharedTwilioAccounts, claimSharedTwilio, noteTwilioAccountNames,
   preview, sampleContext, sendTest, describeTiming, handleInboundSms,
-  listAutomations, listQueue, summary,
+  listAutomations, listQueue, summary, attachmentOf, attachmentName, textFor, ATTACH_ON, ATTACHMENT_RE,
 };

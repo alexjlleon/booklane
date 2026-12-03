@@ -82,13 +82,15 @@
   const LOGO_FIT = 1200;
   /**
    * Lets the person choose a file and uploads it. `kind` is 'image' (banner, background, photo),
-   * 'logo' (also checked for size and shape, and shrunk if it is huge) or 'font'. Resolves with
+   * 'logo' (also checked for size and shape, and shrunk if it is huge), 'font', or 'attachment'
+   * (a picture or PDF to send with an automation). Resolves with
    * { url, name, width, height, shape } or null if they cancelled or it was refused (a toast says why).
    */
   A.pickUpload = ({ kind = 'image', quiet = false } = {}) => new Promise((resolve) => {
     const input = document.createElement('input');
     input.type = 'file';
-    input.accept = kind === 'font' ? '.woff2,.woff,.ttf,.otf,font/woff2,font/woff,font/ttf,font/otf' : 'image/png,image/jpeg,image/gif,image/webp';
+    input.accept = kind === 'font' ? '.woff2,.woff,.ttf,.otf,font/woff2,font/woff,font/ttf,font/otf'
+      : kind === 'attachment' ? 'image/png,image/jpeg,image/gif,application/pdf,.pdf' : 'image/png,image/jpeg,image/gif,image/webp';
     input.onchange = async () => {
       const file = input.files && input.files[0];
       if (!file) return resolve(null);
@@ -97,6 +99,12 @@
           if (file.size > 2 * 1024 * 1024) throw new Error('That font file is too large. Keep it under 2MB (a .woff2 file is the smallest).');
           const r = await A.api('POST', '/uploads', { data: await readAsDataUrl(file), kind });
           if (!quiet) A.toast('Font uploaded');
+          return resolve(Object.assign({ name: file.name }, r));
+        }
+        if (kind === 'attachment') {
+          if (file.size > 5 * 1024 * 1024) throw new Error('That file is too large. Keep it under 5MB.');
+          const r = await A.api('POST', '/uploads', { data: await readAsDataUrl(file), kind });
+          if (!quiet) A.toast('File uploaded');
           return resolve(Object.assign({ name: file.name }, r));
         }
         if (file.size > (kind === 'logo' ? 20 : 5) * 1024 * 1024) throw new Error(`That image is too large. Keep it under ${kind === 'logo' ? 20 : 5}MB.`);
