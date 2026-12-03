@@ -4292,3 +4292,131 @@ test('an automation can only attach a file its own company uploaded', async () =
   // And one that somehow points elsewhere sends nothing extra.
   assert.equal(MSG.attachmentOf({ attachment_url: pic.url }, { id: 999999 }), null);
 });
+
+// ---------- Booked customers and opt-outs that Availvo was never told about ----------
+const postHook = (url, body) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).then(async (r) => ({ status: r.status, data: await r.json().catch(() => null) }));
+
+test('a customer the CRM says has booked is never chased, whatever order things happen in', () => withAnyHour(async () => {
+  freshLimits(); stubTwilio();
+  db.run('DELETE FROM booked_contacts');
+  const { bizId, id } = pastCall(60 * 24);
+  await req('POST', '/api/admin/automations/templates', { group: 'not_booked' }, { cookie: ownerCookie });
+  await req('POST', '/api/admin/automations/templates', { group: 'no_show' }, { cookie: ownerCookie });
+  const on = await req('POST', '/api/admin/integrations/crm-booked', {}, { cookie: ownerCookie });
+  const url = on.data.url.replace(/^https?:\/\/[^/]+/, base);
+
+  // The contract is signed with an email Availvo has no call for, by the partner who was a guest.
+  db.run("UPDATE bookings SET guests = ? WHERE id = ?", JSON.stringify([{ name: 'Sam Ruiz', email: 'sam.partner@example.com' }]), id);
+  const r = await postHook(url, { email: 'Sam.Partner@example.com' });
+  assert.equal(r.data.matched, true, JSON.stringify(r.data));
+  assert.equal(r.data.booking_id, id);
+  assert.equal(db.get('SELECT outcome FROM bookings WHERE id = ?', id).outcome, 'booked');
+  assert.ok(MSG.bookedSince(db.get('SELECT * FROM bookings WHERE id = ?', id)), 'the customer on the call is known as booked too');
+
+  // The host answers the after-call question late and from memory: "2, not booked yet".
+  db.run("UPDATE bookings SET outcome = NULL, host_check_sent_at = ?, host_check_to = '+18325550111', host_check_answer = NULL WHERE id = ?", new Date().toISOString(), id);
+  const reply = MSG.handleInboundSms({ from: '+18325550111', body: '2', businessId: bizId });
+  assert.equal(reply.action, 'host_check');
+  assert.equal(reply.answer, 'booked');
+  assert.match(reply.reply, /already booked/);
+  assert.equal(db.get('SELECT outcome FROM bookings WHERE id = ?', id).outcome, 'booked');
+  assert.deepEqual(queuedFor(id, 'not_booked'), []);
+
+  // Someone marks it "not booked yet" by hand: the mark stands, but nothing is sent.
+  const marked = await req('POST', `/api/admin/bookings/${id}/outcome`, { outcome: 'not_booked' }, { cookie: ownerCookie });
+  assert.equal(marked.status, 200, JSON.stringify(marked.data));
+  assert.equal(db.get('SELECT outcome FROM bookings WHERE id = ?', id).outcome, 'not_booked');
+  assert.deepEqual(queuedFor(id, 'not_booked'), [], 'no nudges for a client');
+  // And one already in the outbox is stopped when its turn comes.
+  const auto = db.get("SELECT id FROM message_automations WHERE business_id = ? AND trigger = 'not_booked' AND active = 1", bizId);
+  const row = db.run("INSERT INTO scheduled_messages (business_id, automation_id, booking_id, channel, to_addr, status, send_after) VALUES (?,?,?,'email','dana.out@example.com','queued',?)", bizId, auto.id, id, Date.now() - 1000).lastId;
+  await MSG.processDue();
+  assert.deepEqual(Object.values(db.get('SELECT status, skip_reason FROM scheduled_messages WHERE id = ?', row)), ['skipped', 'they have booked']);
+
+  // A booking the CRM reports before any call exists is remembered for the call that follows.
+  db.run('DELETE FROM booked_contacts');
+  db.run("UPDATE bookings SET outcome = NULL, guests = '[]' WHERE id = ?", id);
+  db.run('DELETE FROM scheduled_messages WHERE booking_id = ?', id);
+  db.run("UPDATE bookings SET email = 'early.signer@example.com', phone = '7135550177' WHERE id = ?", id);
+  db.run("UPDATE bookings SET email = 'someone.else@example.com' WHERE id != ? AND email = 'early.signer@example.com'", id);
+  db.run("UPDATE bookings SET status = 'cancelled' WHERE id = ?", id);           // not findable yet
+  assert.equal((await postHook(url, { email: 'early.signer@example.com' })).data.matched, false);
+  db.run("UPDATE bookings SET status = 'confirmed' WHERE id = ?", id);
+  await req('POST', `/api/admin/bookings/${id}/outcome`, { outcome: 'not_booked' }, { cookie: ownerCookie });
+  assert.deepEqual(queuedFor(id, 'not_booked'), [], 'signed first, call marked afterwards: still no nudges');
+
+  // A client who misses a later meeting still hears about it; one who booked after the miss does not.
+  db.run("UPDATE booked_contacts SET booked_at = datetime('now', '-10 day')");
+  await req('POST', `/api/admin/bookings/${id}/outcome`, { outcome: 'no_show' }, { cookie: ownerCookie });
+  assert.ok(queuedFor(id, 'no_show').length > 0, 'booked before the missed call: the follow-up goes');
+  db.run("UPDATE booked_contacts SET booked_at = datetime('now')");
+  await MSG.processDue({ now: Date.now() + 30 * 86400000 });
+  assert.ok(db.all("SELECT skip_reason FROM scheduled_messages WHERE booking_id = ? AND status = 'skipped'", id).every((m) => m.skip_reason === 'they have booked'));
+
+  // Un-marking a call marked booked by mistake takes the customer back off the list.
+  db.run('DELETE FROM booked_contacts');
+  await req('POST', `/api/admin/bookings/${id}/outcome`, { outcome: 'booked' }, { cookie: ownerCookie });
+  assert.ok(MSG.bookedSince(db.get('SELECT * FROM bookings WHERE id = ?', id)));
+  await req('POST', `/api/admin/bookings/${id}/outcome`, { outcome: 'not_booked' }, { cookie: ownerCookie });
+  assert.equal(MSG.bookedSince(db.get('SELECT * FROM bookings WHERE id = ?', id)), null);
+  assert.ok(queuedFor(id, 'not_booked').length > 0, 'a mistake undone: follow-ups go again');
+
+  // The catch-up on boot fills the list from calls already marked booked.
+  await req('POST', `/api/admin/bookings/${id}/outcome`, { outcome: 'booked' }, { cookie: ownerCookie });
+  db.run('DELETE FROM booked_contacts');
+  assert.ok(MSG.backfillBooked() >= 1);
+  assert.ok(MSG.bookedSince(db.get('SELECT * FROM bookings WHERE id = ?', id)));
+
+  await req('POST', '/api/admin/integrations/crm-booked', { enabled: false }, { cookie: ownerCookie });
+  db.run('DELETE FROM message_automations WHERE business_id = ? AND template_key IS NOT NULL', bizId);
+  db.run('DELETE FROM booked_contacts');
+  db.run("UPDATE bookings SET outcome = NULL, status = 'confirmed' WHERE id = ?", id);
+}));
+
+test('a STOP that only Twilio heard still opts the customer out in Availvo', () => withAnyHour(async () => {
+  freshLimits(); stubTwilio();
+  const { bizId, id } = pastCall(60 * 24);
+  db.run('DELETE FROM sms_optouts WHERE business_id = ?', bizId);
+  db.run("UPDATE bookings SET phone = '7135550166' WHERE id = ?", id);
+  const a = await mkAutomation({ name: 'Text after', channel: 'sms', trigger: 'after', offset_min: 5, sms_body: 'Thanks for your time!' });
+  const b = await mkAutomation({ name: 'Text later', channel: 'sms', trigger: 'after', offset_min: 60 * 24 * 30, sms_body: 'Checking in.' });
+  db.run('DELETE FROM scheduled_messages WHERE booking_id = ?', id);
+  const first = db.run("INSERT INTO scheduled_messages (business_id, automation_id, booking_id, channel, to_addr, status, send_after) VALUES (?,?,?,'sms','+17135550166','queued',?)", bizId, a.data.id, id, Date.now() - 1000).lastId;
+  const later = db.run("INSERT INTO scheduled_messages (business_id, automation_id, booking_id, channel, to_addr, status, send_after) VALUES (?,?,?,'sms','+17135550166','queued',?)", bizId, b.data.id, id, Date.now() + 86400000).lastId;
+
+  // Twilio refuses: they texted STOP to the number, and the reply went to another app.
+  const realSend = smsLib.sendSms;
+  let tries = 0;
+  smsLib.sendSms = async () => { tries++; throw new smsLib.SmsError('Attempt to send to unsubscribed recipient', { status: 400, code: 21610 }); };
+  try { await MSG.processDue(); } finally { smsLib.sendSms = realSend; }
+  assert.equal(tries, 1);
+  assert.deepEqual(Object.values(db.get('SELECT status, skip_reason FROM scheduled_messages WHERE id = ?', first)), ['skipped', 'they replied STOP'], 'not retried');
+  assert.deepEqual(Object.values(db.get('SELECT status, skip_reason FROM scheduled_messages WHERE id = ?', later)), ['cancelled', 'they replied STOP'], 'the rest of their texts are dropped');
+  assert.equal(MSG.isOptedOut(bizId, '+17135550166'), true);
+  assert.equal(db.get('SELECT reason FROM sms_optouts WHERE business_id = ? AND phone = ?', bizId, '+17135550166').reason, 'opted out at Twilio');
+  assert.equal(db.get("SELECT error_code FROM sms_log WHERE to_addr = '+17135550166' ORDER BY id DESC LIMIT 1").error_code, '21610');
+  const list = await req('GET', '/api/admin/sms/optouts', null, { cookie: ownerCookie });
+  if (list.status === 200) assert.ok(list.data.some((o) => o.phone === '+17135550166'));
+
+  // A delivery report carrying the same error does it too.
+  db.run("INSERT INTO sms_log (business_id, direction, to_addr, body, status, provider_sid) VALUES (?, 'out', '+17135550155', 'hi', 'queued', 'SMreport21610')", bizId);
+  MSG.recordSmsStatus({ sid: 'SMreport21610', status: 'failed', errorCode: '21610' });
+  assert.equal(MSG.isOptedOut(bizId, '+17135550155'), true);
+
+  // The one-time catch-up reads the history: refused as unsubscribed, nothing delivered since.
+  db.run("DELETE FROM app_settings WHERE key = 'optouts_backfilled'");
+  db.run("INSERT INTO sms_log (business_id, direction, to_addr, body, status, error) VALUES (?, 'out', '+17135550144', 'hi', 'failed', 'Attempt to send to unsubscribed recipient')", bizId);
+  db.run("INSERT INTO sms_log (business_id, direction, to_addr, body, status, error) VALUES (?, 'out', '+17135550133', 'hi', 'failed', 'Attempt to send to unsubscribed recipient')", bizId);
+  db.run("INSERT INTO sms_log (business_id, direction, to_addr, body, status) VALUES (?, 'out', '+17135550133', 'hi again', 'delivered')", bizId);
+  MSG.backfillOptOuts();
+  assert.equal(MSG.isOptedOut(bizId, '+17135550144'), true);
+  assert.equal(MSG.isOptedOut(bizId, '+17135550133'), false, 'they texted START since: a later text was delivered');
+  // It runs once, so someone an admin takes off the list is not put straight back.
+  db.run('DELETE FROM sms_optouts WHERE business_id = ? AND phone = ?', bizId, '+17135550144');
+  assert.equal(MSG.backfillOptOuts(), 0);
+  assert.equal(MSG.isOptedOut(bizId, '+17135550144'), false);
+
+  db.run('DELETE FROM sms_optouts WHERE business_id = ?', bizId);
+  await req('DELETE', `/api/admin/automations/${a.data.id}`, null, { cookie: ownerCookie });
+  await req('DELETE', `/api/admin/automations/${b.data.id}`, null, { cookie: ownerCookie });
+}));

@@ -240,6 +240,15 @@ CREATE TABLE IF NOT EXISTS business_credentials (
   updated_at TEXT NOT NULL DEFAULT (datetime('now')),
   PRIMARY KEY (business_id, key)
 );
+-- People known to have booked the company (signed in the CRM, or a call marked booked), by email
+-- and by phone. A sales follow-up is never sent to one of them about a call from before they
+-- booked. The source is 'crm' or 'booking:<id>', so un-marking a call takes back only its own rows.
+CREATE TABLE IF NOT EXISTS booked_contacts (
+  business_id INTEGER NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL, value TEXT NOT NULL, source TEXT NOT NULL DEFAULT 'crm',
+  booked_at TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (business_id, kind, value, source)
+);
 CREATE TABLE IF NOT EXISTS sms_optouts (
   business_id INTEGER NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
   phone TEXT NOT NULL, reason TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')),

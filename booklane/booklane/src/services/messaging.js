@@ -327,6 +327,8 @@ function scheduleFor(booking, trigger, { now = Date.now() } = {}) {
   // A call marked not valid (already a client, or the wrong department) never gets anything.
   const current = booking.id ? db.get('SELECT outcome FROM bookings WHERE id = ?', booking.id) : null;
   if ((current ? current.outcome : booking.outcome) === 'invalid') return { queued: 0, skipped: [{ reason: 'marked not a valid call' }] };
+  // Someone who has booked is a client now: nothing chases them about this call.
+  if (SALES_FOLLOW_UPS.includes(trigger) && bookedSince(booking, trigger)) return { queued: 0, skipped: [{ reason: 'they have booked' }] };
   const rows = db.all("SELECT * FROM message_automations WHERE business_id = ? AND active = 1 AND trigger = ? ORDER BY sort, id", booking.business_id, trigger).map(hydrateAutomation);
   if (!rows.length) return { queued: 0, skipped: [] };
   const ctx = contextFor(booking);
@@ -387,6 +389,89 @@ function rescheduleQueued(booking) {
   return out;
 }
 
+/**
+ * Put a number on a company's do-not-text list and drop whatever texts are waiting for it.
+ * Returns how many queued texts were dropped.
+ */
+function noteOptOut(businessId, phone, reason = 'replied STOP') {
+  if (!businessId || !phone) return 0;
+  db.run('INSERT OR IGNORE INTO sms_optouts (business_id, phone, reason) VALUES (?,?,?)', businessId, phone, reason);
+  return db.run("UPDATE scheduled_messages SET status = 'cancelled', skip_reason = 'they replied STOP' WHERE channel = 'sms' AND status = 'queued' AND to_addr = ? AND business_id = ?", phone, businessId).changes;
+}
+/** Twilio refusing a text because the person texted STOP to the number (its error 21610). */
+const isUnsubscribedError = (e) => !!e && (String(e.code) === '21610' || /unsubscribed recipient/i.test(String(e.message || '')));
+
+/**
+ * Catch up the do-not-text list from the text history: anyone Twilio refused as unsubscribed, when
+ * their STOP never reached us (the number's replies go somewhere else). Someone who has had a text
+ * delivered since is left alone, because they must have texted START. Runs once.
+ */
+function backfillOptOuts() {
+  if (db.get("SELECT 1 x FROM app_settings WHERE key = 'optouts_backfilled'")) return 0;
+  let n = 0;
+  const rows = db.all(`SELECT business_id, to_addr, MAX(id) last FROM sms_log
+    WHERE direction = 'out' AND business_id IS NOT NULL AND to_addr IS NOT NULL AND (error_code = '21610' OR error LIKE '%unsubscribed recipient%')
+    GROUP BY business_id, to_addr`);
+  for (const r of rows) {
+    if (db.get("SELECT 1 x FROM sms_log WHERE business_id = ? AND to_addr = ? AND direction = 'out' AND status = 'delivered' AND id > ?", r.business_id, r.to_addr, r.last)) continue;
+    if (isOptedOut(r.business_id, r.to_addr)) continue;
+    noteOptOut(r.business_id, r.to_addr, 'opted out at Twilio');
+    n++;
+  }
+  db.run("INSERT OR IGNORE INTO app_settings (key, value) VALUES ('optouts_backfilled', datetime('now'))");
+  if (n) console.log(`[sms] ${n} number(s) Twilio had as unsubscribed are now on the do-not-text list`);
+  return n;
+}
+
+// ---------------------------------------------------------------- people who have booked
+
+const SALES_FOLLOW_UPS = ['no_show', 'not_booked'];
+const BOOKED_LOOKBACK_MS = 90 * 86400000;
+const contactKeys = ({ email, phone, phones } = {}) => {
+  const out = [];
+  const e = String(email || '').trim().toLowerCase();
+  if (isEmail(e)) out.push(['email', e]);
+  for (const p of [phone].concat(phones || [])) { const n = sms.normalizeNumber(p); if (n) out.push(['phone', n]); }
+  return out;
+};
+/** Remember that these contact details belong to someone who has booked the company. */
+function noteBooked(businessId, contact, { source = 'crm', at } = {}) {
+  for (const [kind, value] of contactKeys(contact)) {
+    db.run('INSERT OR IGNORE INTO booked_contacts (business_id, kind, value, source, booked_at) VALUES (?,?,?,?,COALESCE(?, datetime(\'now\')))', businessId, kind, value, source, at || null);
+  }
+}
+/**
+ * When this call's customer booked the company, if that makes a follow-up about the call wrong;
+ * else null.
+ *  - "Showed up but has not booked yet" messages are wrong for anyone who booked after the call
+ *    or in the three months before it (signed last week, call still on the calendar).
+ *  - "Sorry we missed you" is only wrong once they have booked after the call: a client who
+ *    misses a meeting should still hear about it.
+ * A client from long ago with a new enquiry is not caught, so that call is followed up as usual.
+ */
+function bookedSince(booking, trigger = 'not_booked') {
+  if (!booking || !booking.business_id) return null;
+  const start = (Date.parse(booking.start_utc) || 0) - (trigger === 'no_show' ? 0 : BOOKED_LOOKBACK_MS);
+  for (const [kind, value] of contactKeys(booking)) {
+    for (const r of db.all('SELECT booked_at FROM booked_contacts WHERE business_id = ? AND kind = ? AND value = ? ORDER BY booked_at DESC', booking.business_id, kind, value)) {
+      const at = Date.parse(/[zZ]|[+-]\d\d:?\d\d$/.test(r.booked_at) ? r.booked_at : `${String(r.booked_at).replace(' ', 'T')}Z`);
+      if (at && at >= start) return r.booked_at;
+    }
+  }
+  return null;
+}
+/** Fill the list from what is already known: calls marked booked, and what the CRM has sent. */
+function backfillBooked() {
+  const before = db.get('SELECT COUNT(*) c FROM booked_contacts').c;
+  for (const b of db.all("SELECT id, business_id, email, phone, outcome_at FROM bookings WHERE outcome = 'booked'")) {
+    noteBooked(b.business_id, b, { source: `booking:${b.id}`, at: b.outcome_at });
+  }
+  for (const a of db.all("SELECT business_id, meta, created_at FROM activity WHERE type = 'crm_sync' AND meta LIKE '%\"email\"%'")) {
+    try { const m = JSON.parse(a.meta); noteBooked(a.business_id, { email: m.email, phones: m.phones }, { source: 'crm', at: a.created_at }); } catch { /* skip */ }
+  }
+  return db.get('SELECT COUNT(*) c FROM booked_contacts').c - before;
+}
+
 const isOptedOut = (businessId, phone) => !!db.get('SELECT 1 FROM sms_optouts WHERE business_id = ? AND phone = ?', businessId, phone);
 
 // ---------------------------------------------------------------- sending
@@ -414,6 +499,10 @@ async function sendOne(msg) {
   // no-show later marked "they booked" must not get "sorry we missed you".
   if (OUTCOME_OF[a.trigger] && booking.outcome !== OUTCOME_OF[a.trigger]) {
     db.run("UPDATE scheduled_messages SET status = 'skipped', skip_reason = ? WHERE id = ?", 'the call outcome changed', msg.id);
+    return 'skipped';
+  }
+  if (SALES_FOLLOW_UPS.includes(a.trigger) && bookedSince(booking, a.trigger)) {
+    db.run("UPDATE scheduled_messages SET status = 'skipped', skip_reason = ? WHERE id = ?", 'they have booked', msg.id);
     return 'skipped';
   }
   if (booking.status !== 'confirmed' && a.trigger !== 'cancelled' && !(a.trigger === 'no_show' && booking.status === 'no_show')) {
@@ -455,6 +544,15 @@ async function sendOne(msg) {
     db.run("UPDATE scheduled_messages SET status = 'sent', sent_at = datetime('now'), subject = ?, body = ?, last_error = NULL WHERE id = ?", subject, html, msg.id);
     return 'sent';
   } catch (e) {
+    // Twilio says they texted STOP. Their STOP may never have reached us (replies can go to
+    // another app), so learn it here: no retries, and nothing more to this number.
+    if (msg.channel === 'sms' && isUnsubscribedError(e)) {
+      noteOptOut(business.id, msg.to_addr, 'opted out at Twilio');
+      db.run("UPDATE scheduled_messages SET status = 'skipped', skip_reason = 'they replied STOP', last_error = ? WHERE id = ?", clampStr(e.message, 300), msg.id);
+      db.run('INSERT INTO sms_log (business_id, direction, to_addr, body, status, error, error_code) VALUES (?,?,?,?,?,?,?)',
+        business.id, 'out', msg.to_addr, textFor(a, ctx, msg.to_addr).text, 'failed', SMS_ERRORS[21610], '21610');
+      return 'skipped';
+    }
     const attempts = (msg.attempts || 0) + 1;
     const fatal = attempts >= MAX_ATTEMPTS || /not set up|bad_number|does not look like/i.test(e.message);
     db.run(`UPDATE scheduled_messages SET status = ?, last_error = ?, send_after = ? WHERE id = ?`,
@@ -604,7 +702,7 @@ function handleInboundSms({ from, to, body, businessId, sid: providerSid }) {
   }
   if (word === 'stop') {
     const targets = bizId ? [bizId] : db.all('SELECT id FROM businesses').map((r) => r.id);
-    for (const id of targets) db.run('INSERT OR IGNORE INTO sms_optouts (business_id, phone, reason) VALUES (?,?,?)', id, number, 'replied STOP');
+    for (const id of targets) noteOptOut(id, number, 'replied STOP');
     // A STOP sent to one company's number stops that company's texts, not another company's.
     const dropped = bizId
       ? db.run("UPDATE scheduled_messages SET status = 'cancelled', skip_reason = 'they replied STOP' WHERE channel = 'sms' AND status = 'queued' AND to_addr = ? AND business_id = ?", number, bizId).changes
@@ -640,7 +738,7 @@ const maskNumber = (n) => `...${String(n || '').replace(/\D/g, '').slice(-4)}`;
 
 /** One delivery report, from the webhook or from a lookup. Returns true when it changed anything. */
 function recordSmsStatus({ sid: providerSid, status, errorCode }) {
-  const row = providerSid ? db.get("SELECT id, status, to_addr FROM sms_log WHERE provider_sid = ? AND direction = 'out' ORDER BY id DESC LIMIT 1", String(providerSid)) : null;
+  const row = providerSid ? db.get("SELECT id, status, to_addr, business_id FROM sms_log WHERE provider_sid = ? AND direction = 'out' ORDER BY id DESC LIMIT 1", String(providerSid)) : null;
   const next = String(status || '').toLowerCase();
   if (!row || !next) return false;
   // Reports can arrive out of order; a final answer is never replaced by "sent".
@@ -648,6 +746,7 @@ function recordSmsStatus({ sid: providerSid, status, errorCode }) {
   const code = errorCode ? String(errorCode) : null;
   db.run("UPDATE sms_log SET status = ?, error_code = ?, error = COALESCE(?, error), status_at = datetime('now') WHERE id = ?",
     next, code, code ? (SMS_ERRORS[code] || `Twilio error ${code}`) : null, row.id);
+  if (code === '21610') noteOptOut(row.business_id, row.to_addr, 'opted out at Twilio');
   if (next !== row.status && (next === 'undelivered' || next === 'failed')) {
     console.warn(`[sms] NOT delivered to ${maskNumber(row.to_addr)}: ${code ? `${code} ${SMS_ERRORS[code] || ''}` : next}`);
   }
@@ -780,6 +879,26 @@ async function noteTwilioAccountNames() {
   return n;
 }
 
+/**
+ * Log where each company's replies go: here, another app, or nowhere. A number whose replies go
+ * elsewhere never tells us about a STOP or a host's answer. Hosts only, nothing secret.
+ */
+async function logReplyRoutes() {
+  if (process.env.NODE_ENV === 'test') return;
+  const here = `${baseUrl()}/api/public/sms/inbound`;
+  for (const { id, name } of db.all('SELECT id, name FROM businesses')) {
+    const c = sms.credsOf(id);
+    if (!sms.configured(id) || !c.from) continue;
+    try {
+      const hit = ((await sms.lookupNumber(id, c.from)).incoming_phone_numbers || [])[0];
+      if (!hit) continue;
+      const set = String(hit.sms_url || '').trim();
+      let host = ''; try { host = new URL(set).host; } catch { /* not set */ }
+      console.log(`[sms health] ${JSON.stringify({ business: name, replies_go_to: set === here ? 'availvo' : (host || 'nowhere'), in_messaging_service: !!c.service })}`);
+    } catch (e) { console.log(`[sms health] ${JSON.stringify({ business: name, replies_go_to: 'could not check', error: clampStr(e.message, 80) })}`); }
+  }
+}
+
 // ---------------------------------------------------------------- template copies
 
 /**
@@ -853,6 +972,7 @@ async function sendHostChecks({ now = Date.now() } = {}) {
           id, 'out', to, r.from || sms.sender(id), body, r.status || 'sent', r.sid, r.segments);
         sent++;
       } catch (e) {
+        if (isUnsubscribedError(e)) noteOptOut(id, to, 'opted out at Twilio');
         db.run('INSERT INTO sms_log (business_id, direction, to_addr, body, status, error) VALUES (?,?,?,?,?,?)', id, 'out', to, body, 'failed', clampStr(e.message, 300));
       }
     }
@@ -900,6 +1020,9 @@ function setOutcome(bookingOrId, outcome, { by } = {}) {
 
   const status = next === 'no_show' ? 'no_show' : (b.status === 'no_show' ? 'confirmed' : b.status);
   db.run("UPDATE bookings SET outcome = ?, outcome_at = datetime('now'), status = ? WHERE id = ?", next, status, b.id);
+  // A call marked booked makes its customer a client; un-marking it takes that back.
+  if (next === 'booked') noteBooked(b.business_id, b, { source: `booking:${b.id}` });
+  else db.run('DELETE FROM booked_contacts WHERE business_id = ? AND source = ?', b.business_id, `booking:${b.id}`);
   const fresh = db.get('SELECT * FROM bookings WHERE id = ?', b.id);
   let queued = 0;
   if (next) queued = scheduleFor(fresh, TRIGGER_OF[next]).queued;
@@ -931,12 +1054,16 @@ function handleHostReply(number, body, now = Date.now(), businessId = null) {
   const b = pending[0];
   const host = db.get('SELECT name FROM users WHERE id = ?', b.host_user_id);
   db.run('UPDATE bookings SET host_check_answer = ? WHERE id = ?', answer, b.id);
-  if (b.status !== 'cancelled') setOutcome(b, answer, { by: host ? `${host.name} (by text)` : 'text' });
+  // The CRM already has them as booked: a "not yet" or "no-show" answered from memory must not
+  // undo that and start chasing a client.
+  const already = SALES_FOLLOW_UPS.includes(answer) && bookedSince(b, answer);
+  const outcome = already ? 'booked' : answer;
+  if (b.status !== 'cancelled') setOutcome(b, outcome, { by: host ? `${host.name} (by text)` : 'text' });
   const who = String(b.name || 'them').trim().split(/\s+/)[0];
-  let reply = `Got it, ${who} is marked ${OUTCOME_LABEL[answer]}.`;
+  let reply = already ? `${who} has already booked, so they stay marked ${OUTCOME_LABEL.booked}.` : `Got it, ${who} is marked ${OUTCOME_LABEL[answer]}.`;
   const next = open()[0];
   if (next) reply += ` Next: ${hostCheckText(next, B.byId(next.business_id), { timezone: (db.get('SELECT timezone FROM users WHERE id = ?', next.host_user_id) || {}).timezone }).replace(/^[^:]*: /, '')}`;
-  return { action: 'host_check', booking_id: b.id, answer, reply };
+  return { action: 'host_check', booking_id: b.id, answer: outcome, reply };
 }
 
 // ---------------------------------------------------------------- customers texting back
@@ -1021,7 +1148,8 @@ function summary(businessId) {
 
 module.exports = {
   VARIABLES, TRIGGERS, contextFor, meetingNoun, prettyLocation, timeWithZone, render, matches, hydrateAutomation, dueAt, holdForQuietHours,
-  scheduleFor, cancelQueued, rescheduleQueued, processDue, sendOne, isOptedOut,
+  scheduleFor, cancelQueued, rescheduleQueued, processDue, sendOne, isOptedOut, noteOptOut, backfillOptOuts,
+  noteBooked, bookedSince, backfillBooked, logReplyRoutes,
   refreshUntouchedCopies, sendHostChecks, handleHostReply, hostAnswerOf, hostCheckText, setOutcome, OUTCOMES, alertTeamOfReply,
   recordSmsStatus, reconcileSmsStatuses, smsHealth, logSmsHealth, smsText,
   twilioSummary, sharedTwilioAccounts, claimSharedTwilio, noteTwilioAccountNames,

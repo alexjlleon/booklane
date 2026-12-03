@@ -1,8 +1,8 @@
 'use strict';
 // "They booked us" coming back from the company's CRM (BoothBook, through a Zap).
 //
-// BoothBook has no webhooks of its own, but Zapier's BoothBook app has a "New Booking" trigger.
-// A Zap posts each new booking to this company's private address; we find that customer by email
+// BoothBook tells a Zap when a contract is signed, and the Zap posts it to this company's private
+// address; we find that customer by email
 // or phone and mark their call "booked on the call", which stops the no-show and not-booked
 // follow-ups and starts any "booked on the call" automations.
 //
@@ -92,9 +92,17 @@ function markBooked(business, body) {
     remember(business.id, null, 'BoothBook booking received with no email or phone, so it could not be matched', { external_id: p.external_id });
     return { matched: false, reason: 'no email or phone in the payload' };
   }
+  // Remembered whether or not a call is found, so a call that turns up or is marked later is
+  // still known to belong to a client.
+  MSG.noteBooked(business.id, p, { source: 'crm' });
+  // The contract is often signed by the partner, who was only a guest on the call.
+  const guestOf = (b) => { try { return JSON.parse(b.guests || '[]').map((g) => String((g && g.email) || g || '').toLowerCase()); } catch { return []; } };
   const rows = db.all(`SELECT b.* FROM bookings b JOIN event_types e ON e.id = b.event_type_id
     WHERE b.business_id = ? AND e.kind != 'session' AND b.status IN ('confirmed','no_show') ORDER BY b.start_utc DESC`, business.id)
-    .filter((b) => (p.email && String(b.email || '').toLowerCase() === p.email) || (p.phones.length && p.phones.includes(sms.normalizeNumber(b.phone))));
+    .filter((b) => (p.email && (String(b.email || '').toLowerCase() === p.email || guestOf(b).includes(p.email))) || (p.phones.length && p.phones.includes(sms.normalizeNumber(b.phone))));
+  console.log(`[crm booked] ${business.slug}: ${rows.length ? `matched ${rows.length} call(s)` : 'no call matched'} (by ${[p.email && 'email', p.phones.length && 'phone'].filter(Boolean).join(' and ')})`);
+  // Everyone on a matched call is the same household: the other partner's details count too.
+  for (const b of rows) MSG.noteBooked(business.id, b, { source: 'crm' });
   if (!rows.length) {
     remember(business.id, null, `BoothBook booking for ${p.name || p.email || p.phones[0]} matched no call in Availvo`, { email: p.email, phones: p.phones, external_id: p.external_id });
     return { matched: false, reason: 'no call found for that email or phone', email: p.email || null };
