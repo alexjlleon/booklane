@@ -16,6 +16,8 @@ const ROOT = path.join(DATA_DIR, 'uploads');
 const MAX_BYTES = 5 * 1024 * 1024;
 const MAX_FONT_BYTES = 2 * 1024 * 1024;
 const TYPES = { png: 'image/png', jpg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp' };
+// What an automation can send along: a picture, or a PDF.
+const FILE_TYPES = { pdf: 'application/pdf' };
 const FONT_TYPES = { woff2: 'font/woff2', woff: 'font/woff', ttf: 'font/ttf', otf: 'font/otf' };
 
 function sniff(buf) {
@@ -94,11 +96,25 @@ function saveFont(businessId, base64) {
 }
 
 /**
+ * Save a file to send with an automation: a PNG, JPG or GIF picture, or a PDF. WebP is left out
+ * because phones and mail apps cannot be relied on to open one.
+ */
+function saveAttachment(businessId, base64) {
+  const buf = decode(base64, 'file');
+  if (buf.length > MAX_BYTES) throw new HttpError(413, 'That file is too large. Keep it under 5MB.');
+  const image = sniff(buf);
+  const ext = image && image !== 'webp' ? image : (buf.length > 5 && buf.slice(0, 5).toString('latin1') === '%PDF-' ? 'pdf' : null);
+  if (!ext) throw new HttpError(415, 'Use a PNG, JPG or GIF picture, or a PDF.');
+  return { url: store(businessId, buf, ext), bytes: buf.length, type: TYPES[ext] || FILE_TYPES[ext], picture: ext !== 'pdf' };
+}
+
+/**
  * Save one image for a business and return the address to use for it. A logo (`kind: 'logo'`)
  * must also be the right size and shape; see services/brand.js for the rules.
  */
 function save(businessId, base64, { kind } = {}) {
   if (kind === 'font') return saveFont(businessId, base64);
+  if (kind === 'attachment') return saveAttachment(businessId, base64);
   const buf = decode(base64, 'image');
   if (buf.length > MAX_BYTES) throw new HttpError(413, 'That image is too large. Keep it under 5MB.');
   const ext = sniff(buf);
@@ -114,9 +130,9 @@ function save(businessId, base64, { kind } = {}) {
 }
 /** Resolve /u/<id>/<name> to a file, or null. Names are only ever our own hash names. */
 function resolve(id, name) {
-  if (!/^\d+$/.test(String(id)) || !/^[0-9a-f]{24}\.(png|jpg|gif|webp|woff2|woff|ttf|otf)$/.test(String(name))) return null;
+  if (!/^\d+$/.test(String(id)) || !/^[0-9a-f]{24}\.(png|jpg|gif|webp|pdf|woff2|woff|ttf|otf)$/.test(String(name))) return null;
   const file = path.join(ROOT, String(id), String(name));
-  try { return fs.statSync(file).isFile() ? { file, type: TYPES[name.split('.').pop()] || FONT_TYPES[name.split('.').pop()] } : null; } catch { return null; }
+  try { return fs.statSync(file).isFile() ? { file, type: TYPES[name.split('.').pop()] || FILE_TYPES[name.split('.').pop()] || FONT_TYPES[name.split('.').pop()] } : null; } catch { return null; }
 }
 
-module.exports = { save, saveFont, resolve, sniff, sniffFont, dimensions, MAX_BYTES, MAX_FONT_BYTES, ROOT };
+module.exports = { save, saveFont, saveAttachment, resolve, sniff, sniffFont, dimensions, MAX_BYTES, MAX_FONT_BYTES, ROOT };

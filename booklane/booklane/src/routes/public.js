@@ -168,6 +168,7 @@ module.exports = function publicRoutes(app) {
     // Names are content hashes, so a file at an address never changes.
     res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
     res.setHeader('Content-Security-Policy', "default-src 'none'");
+    res.setHeader('X-Content-Type-Options', 'nosniff');
     if (req.method === 'HEAD') return res.end();
     res.end(fs.readFileSync(hit.file));
   });

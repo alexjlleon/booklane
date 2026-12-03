@@ -1314,12 +1314,13 @@ module.exports = function adminRoutes(app) {
 
   /**
    * A file for the company's pages. An image (banner, background, photo on a choice) by default;
-   * `kind: 'logo'` also checks its size and shape, and `kind: 'font'` takes a font file instead.
+   * `kind: 'logo'` also checks its size and shape, `kind: 'font'` takes a font file instead, and
+   * `kind: 'attachment'` takes a picture or a PDF to send with an automation.
    * Returns its address.
    */
   app.post('/api/admin/uploads', (req) => {
     requireRole('admin')(req);
-    const kind = ['logo', 'font'].includes((req.body || {}).kind) ? req.body.kind : undefined;
+    const kind = ['logo', 'font', 'attachment'].includes((req.body || {}).kind) ? req.body.kind : undefined;
     return UP.save(bid(req), (req.body || {}).data, { kind });
   });
 
@@ -1461,7 +1462,23 @@ module.exports = function adminRoutes(app) {
       sms_body: clampStr(body.sms_body || '', 1600),
       active: body.active !== undefined ? (bool(body.active) ? 1 : 0) : (existing?.active ?? 0),
       team_id: body.team_id === undefined ? (existing?.team_id ?? null) : ORG.teamIdFor(bid(req), body.team_id),
+      attachment_url: existing?.attachment_url ?? null,
+      attachment_name: existing?.attachment_name ?? null,
+      attachment_on: MSG.ATTACH_ON.includes(body.attachment_on) ? body.attachment_on : (existing?.attachment_on || 'both'),
     };
+    // A file to send along. Only one this company uploaded itself; an empty value takes it off.
+    if (body.attachment_url !== undefined) {
+      const url = String(body.attachment_url || '').trim();
+      if (!url) { out.attachment_url = null; out.attachment_name = null; }
+      else {
+        const m = MSG.ATTACHMENT_RE.exec(url);
+        if (!m || Number(m[1]) !== bid(req) || !UP.resolve(m[1], m[2])) throw new HttpError(422, 'That attachment could not be found. Upload it again.', { attachment_url: 'Upload the file again' });
+        out.attachment_url = url;
+        out.attachment_name = MSG.attachmentName(body.attachment_name !== undefined ? body.attachment_name : existing?.attachment_name, m[3]);
+      }
+    } else if (out.attachment_url && body.attachment_name !== undefined) {
+      out.attachment_name = MSG.attachmentName(body.attachment_name, MSG.ATTACHMENT_RE.exec(out.attachment_url)?.[3] || 'pdf');
+    }
     if (out.active) {
       // Refuse to switch on something that would send nothing, or nothing sendable.
       if ((channel === 'email' || channel === 'both') && !out.body_html.trim()) throw new HttpError(422, 'Write the email before switching this on', { body_html: 'Required' });
@@ -1503,10 +1520,12 @@ module.exports = function adminRoutes(app) {
     const f = automationIn(req, null);
     const sort = (db.get('SELECT MAX(sort) m FROM message_automations WHERE business_id = ?', bid(req)) || {}).m || 0;
     const { lastId } = db.run(`INSERT INTO message_automations (business_id, name, channel, kind, trigger, offset_min,
-        event_type_ids, calendar_ids, service_match, match_mode, skip_if_rebooked, subject, body_html, sms_body, active, sort, team_id, skip_if_late, calls_only)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        event_type_ids, calendar_ids, service_match, match_mode, skip_if_rebooked, subject, body_html, sms_body, active, sort, team_id, skip_if_late, calls_only,
+        attachment_url, attachment_name, attachment_on)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     bid(req), f.name, f.channel, f.kind, f.trigger, f.offset_min, f.event_type_ids, f.calendar_ids, f.service_match,
-    f.match_mode, f.skip_if_rebooked, f.subject, f.body_html, f.sms_body, f.active, sort + 1, f.team_id, f.skip_if_late, f.calls_only);
+    f.match_mode, f.skip_if_rebooked, f.subject, f.body_html, f.sms_body, f.active, sort + 1, f.team_id, f.skip_if_late, f.calls_only,
+    f.attachment_url, f.attachment_name, f.attachment_on);
     return MSG.listAutomations(bid(req)).find((a) => a.id === lastId);
   });
 
@@ -1521,10 +1540,12 @@ module.exports = function adminRoutes(app) {
     const existing = getAutomation(req);
     const f = automationIn(req, existing);
     db.run(`UPDATE message_automations SET name=?, channel=?, kind=?, trigger=?, offset_min=?, event_type_ids=?, calendar_ids=?,
-        service_match=?, match_mode=?, skip_if_rebooked=?, subject=?, body_html=?, sms_body=?, active=?, team_id=?, skip_if_late=?, calls_only=?, updated_at=datetime('now')
+        service_match=?, match_mode=?, skip_if_rebooked=?, subject=?, body_html=?, sms_body=?, active=?, team_id=?, skip_if_late=?, calls_only=?,
+        attachment_url=?, attachment_name=?, attachment_on=?, updated_at=datetime('now')
       WHERE id = ? AND business_id = ?`,
     f.name, f.channel, f.kind, f.trigger, f.offset_min, f.event_type_ids, f.calendar_ids, f.service_match,
-    f.match_mode, f.skip_if_rebooked, f.subject, f.body_html, f.sms_body, f.active, f.team_id, f.skip_if_late, f.calls_only, existing.id, bid(req));
+    f.match_mode, f.skip_if_rebooked, f.subject, f.body_html, f.sms_body, f.active, f.team_id, f.skip_if_late, f.calls_only,
+    f.attachment_url, f.attachment_name, f.attachment_on, existing.id, bid(req));
     // A queued message is rendered from the automation when it goes out, so a wording change
     // (subject or body) reaches everything still waiting without touching the queue. Only a
     // change to when it sends, who gets it, or how makes what is queued stale. The team label
@@ -1543,10 +1564,12 @@ module.exports = function adminRoutes(app) {
     const a = getAutomation(req);
     const sort = (db.get('SELECT MAX(sort) m FROM message_automations WHERE business_id = ?', bid(req)) || {}).m || 0;
     const { lastId } = db.run(`INSERT INTO message_automations (business_id, name, channel, kind, trigger, offset_min,
-        event_type_ids, calendar_ids, service_match, match_mode, skip_if_rebooked, subject, body_html, sms_body, active, sort, team_id, skip_if_late, calls_only)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?,?)`,
+        event_type_ids, calendar_ids, service_match, match_mode, skip_if_rebooked, subject, body_html, sms_body, active, sort, team_id, skip_if_late, calls_only,
+        attachment_url, attachment_name, attachment_on)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?,?,?,?,?)`,
     a.business_id, `${a.name} (copy)`.slice(0, 200), a.channel, a.kind, a.trigger, a.offset_min, a.event_type_ids, a.calendar_ids,
-    a.service_match, a.match_mode, a.skip_if_rebooked, a.subject, a.body_html, a.sms_body, sort + 1, a.team_id, a.skip_if_late || 0, a.calls_only || 0);
+    a.service_match, a.match_mode, a.skip_if_rebooked, a.subject, a.body_html, a.sms_body, sort + 1, a.team_id, a.skip_if_late || 0, a.calls_only || 0,
+    a.attachment_url || null, a.attachment_name || null, a.attachment_on || 'both');
     return MSG.listAutomations(bid(req)).find((x) => x.id === lastId);
   });
 

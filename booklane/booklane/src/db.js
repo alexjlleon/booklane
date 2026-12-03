@@ -345,6 +345,13 @@ for (const sql of [
   // Whether a text actually arrived: Twilio's final word on it, and its error code when it did not.
   'ALTER TABLE sms_log ADD COLUMN error_code TEXT',
   'ALTER TABLE sms_log ADD COLUMN status_at TEXT',
+  // A file sent along with an automation: a picture goes inside the text itself (a picture
+  // message), anything else as a link in the text, and either as a real attachment on the email.
+  'ALTER TABLE message_automations ADD COLUMN attachment_url TEXT',
+  'ALTER TABLE message_automations ADD COLUMN attachment_name TEXT',
+  "ALTER TABLE message_automations ADD COLUMN attachment_on TEXT NOT NULL DEFAULT 'both'",
+  // The picture that went out inside a text, when one did.
+  'ALTER TABLE sms_log ADD COLUMN media_url TEXT',
   'CREATE INDEX IF NOT EXISTS idx_sms_log_sid ON sms_log (provider_sid)',
   // Which phone notifications this person wants from the app: { bookings, leads, replies } (all on when unset).
   "ALTER TABLE users ADD COLUMN push_prefs TEXT NOT NULL DEFAULT '{}'",

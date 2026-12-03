@@ -107,8 +107,12 @@ function request(creds, path, params, { timeoutMs = 20000, method = 'POST' } = {
   });
 }
 
-/** Send one text from this company's own Twilio account. Returns { sid, status, segments, from }. */
-async function sendSms({ businessId, to, body, statusCallback }) {
+/**
+ * Send one text from this company's own Twilio account. Returns { sid, status, segments, from }.
+ * With `mediaUrl` (a public https address of a picture) Twilio sends a picture message instead,
+ * which is billed as one message however long the words are.
+ */
+async function sendSms({ businessId, to, body, statusCallback, mediaUrl }) {
   const c = credsOf(businessId);
   if (!complete(c)) throw new SmsError('Text messaging is not set up for this company yet.', { code: 'not_configured' });
   const number = normalizeNumber(to);
@@ -119,8 +123,10 @@ async function sendSms({ businessId, to, body, statusCallback }) {
   // A Messaging Service handles number pools and 10DLC registration, so prefer it when present.
   if (c.service) params.MessagingServiceSid = c.service;
   else params.From = c.from;
+  const media = /^https:\/\//.test(String(mediaUrl || '')) ? String(mediaUrl) : null;
+  if (media) params.MediaUrl = media;
   const r = await request(c, `/2010-04-01/Accounts/${encodeURIComponent(c.sid)}/Messages.json`, params);
-  return { sid: r.sid, status: r.status, segments: segmentInfo(text).segments, to: number, from: c.service || c.from };
+  return { sid: r.sid, status: r.status, segments: media ? 1 : segmentInfo(text).segments, to: number, from: c.service || c.from, media };
 }
 
 /**

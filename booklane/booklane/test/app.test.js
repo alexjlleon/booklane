@@ -925,9 +925,9 @@ function stubTwilio(businessId = mainBizId(), { sid = TEST_SID, token = 'twilio_
   cfg.set('TWILIO_FROM_NUMBER', from, null, businessId);
   process.env.TWILIO_AUTH_TOKEN = 'twilio_test_token';
   sentTexts = [];
-  smsLib.sendSms = async ({ businessId: sender, to, body }) => {
+  smsLib.sendSms = async ({ businessId: sender, to, body, mediaUrl }) => {
     if (!smsLib.configured(sender)) throw new smsLib.SmsError('Text messaging is not set up for this company yet.', { code: 'not_configured' });
-    sentTexts.push({ to, body, businessId: sender, from: smsLib.sender(sender) });
+    sentTexts.push({ to, body, businessId: sender, from: smsLib.sender(sender), mediaUrl: mediaUrl || null });
     return { sid: `SM${sentTexts.length}`, status: 'queued', segments: smsLib.segmentInfo(body).segments, to, from: smsLib.sender(sender) };
   };
 }
@@ -4136,4 +4136,159 @@ test('delivery reports update the text log, and plain-text emails are readable',
   assert.match(text, /What: Tour\n+When: Monday at 12:00 PM CST/);
   assert.match(text, /Reschedule or cancel: https:\/\/x\.test\/b\/1/);
   assert.ok(text.startsWith("You're booked!"));
+});
+
+// ---------- Attachments on automations ----------
+const TINY_PNG = Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c6360000002000154a24f5d0000000049454e44ae426082', 'hex');
+const TINY_PDF = Buffer.from('%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n');
+const uploadAttachment = (buf, cookie = ownerCookie) => req('POST', '/api/admin/uploads', { data: buf.toString('base64'), kind: 'attachment' }, { cookie });
+/** Run `fn` as if the app were live on https, where a picture can travel inside a text. */
+async function onHttps(fn) {
+  const prev = process.env.BASE_URL;
+  process.env.BASE_URL = 'https://app.example.test';
+  try { return await fn(); } finally { if (prev === undefined) delete process.env.BASE_URL; else process.env.BASE_URL = prev; }
+}
+/** Catch what would be handed to the email provider. */
+async function captureEmails(fn) {
+  const realFetch = globalThis.fetch;
+  const prevKey = process.env.RESEND_API_KEY;
+  const sent = [];
+  process.env.RESEND_API_KEY = 're_test_capture';
+  globalThis.fetch = async (url, opts) => {
+    if (String(url).startsWith('https://api.resend.com/')) { sent.push(JSON.parse(opts.body)); return new Response('{"id":"x"}', { status: 200 }); }
+    return realFetch(url, opts);
+  };
+  try { await fn(); } finally { globalThis.fetch = realFetch; if (prevKey === undefined) delete process.env.RESEND_API_KEY; else process.env.RESEND_API_KEY = prevKey; }
+  return sent;
+}
+
+test('a picture or a PDF uploads as an attachment; anything else is refused', async () => {
+  const pic = await uploadAttachment(TINY_PNG);
+  assert.equal(pic.status, 200, JSON.stringify(pic.data));
+  assert.equal(pic.data.picture, true);
+  const pdf = await uploadAttachment(TINY_PDF);
+  assert.equal(pdf.status, 200, JSON.stringify(pdf.data));
+  assert.match(pdf.data.url, /^\/u\/\d+\/[0-9a-f]{24}\.pdf$/);
+  assert.equal(pdf.data.picture, false);
+  const got = await fetch(base + pdf.data.url);
+  assert.equal(got.status, 200);
+  assert.equal(got.headers.get('content-type'), 'application/pdf');
+  assert.equal(got.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal((await fetch(base + pdf.data.url, { method: 'HEAD' })).headers.get('content-type'), 'application/pdf', 'Twilio checks the type with a HEAD request');
+  assert.equal((await uploadAttachment(Buffer.from('<html><script>alert(1)</script></html>'))).status, 415);
+  assert.equal((await uploadAttachment(Buffer.from('MZ\x90\x00 not a document'))).status, 415);
+  // A PDF is only for automations: the picture upload for pages still refuses it.
+  assert.equal((await req('POST', '/api/admin/uploads', { data: TINY_PDF.toString('base64') }, { cookie: ownerCookie })).status, 415);
+  assert.equal((await req('POST', '/api/admin/uploads', { data: TINY_PNG.toString('base64'), kind: 'attachment' })).status, 401);
+});
+
+test('a picture attachment goes inside the text and onto the email', async () => {
+  freshLimits(); stubTwilio();
+  const pic = (await uploadAttachment(TINY_PNG)).data;
+  const a = await mkAutomation({ name: 'Venue map', channel: 'both', sms_body: 'Hi {{first_name}}, here is the map.', attachment_url: pic.url, attachment_name: 'Venue map!!.png' });
+  assert.equal(a.status, 200, JSON.stringify(a.data));
+  assert.equal(a.data.attachment.name, 'Venue map.png');
+  assert.equal(a.data.attachment.picture, true);
+  assert.equal(a.data.attachment_on, 'both');
+
+  await onHttps(async () => {
+    const t = await req('POST', '/api/admin/automations/test', { id: a.data.id, channel: 'sms', to: '8325550142' }, { cookie: ownerCookie });
+    assert.equal(t.status, 200, JSON.stringify(t.data));
+    assert.equal(t.data.attachment, 'picture');
+    assert.equal(t.data.segments, 1);
+    const last = sentTexts.at(-1);
+    assert.equal(last.mediaUrl, `https://app.example.test${pic.url}`);
+    assert.ok(!last.body.includes('/u/'), 'no link in the words when the picture is in the message');
+    assert.equal(db.get('SELECT media_url FROM sms_log ORDER BY id DESC LIMIT 1').media_url, last.mediaUrl);
+
+    // A number outside the US and Canada cannot take a picture message, so it gets a link.
+    const abroad = await req('POST', '/api/admin/automations/test', { id: a.data.id, channel: 'sms', to: '+447700900123' }, { cookie: ownerCookie });
+    assert.equal(abroad.data.attachment, 'link');
+    assert.equal(sentTexts.at(-1).mediaUrl, null);
+    assert.ok(sentTexts.at(-1).body.endsWith(pic.url), sentTexts.at(-1).body);
+
+    const p = await req('POST', '/api/admin/automations/preview', { id: a.data.id }, { cookie: ownerCookie });
+    assert.equal(p.data.sms.picture, true);
+    assert.equal(p.data.attachment.sms, 'picture');
+    assert.equal(p.data.attachment.email, true);
+  });
+
+  const emails = await captureEmails(() => req('POST', '/api/admin/automations/test', { id: a.data.id, channel: 'email', to: 'me@example.com' }, { cookie: ownerCookie }));
+  assert.equal(emails.length, 1);
+  assert.deepEqual(emails[0].attachments, [{ filename: 'Venue map.png', content: TINY_PNG.toString('base64') }]);
+});
+
+test('a PDF goes as a link in the text and a real attachment on the email, and "send it with" is respected', async () => {
+  freshLimits(); stubTwilio();
+  const pdf = (await uploadAttachment(TINY_PDF)).data;
+  const a = await mkAutomation({ name: 'Welcome guide', channel: 'both', sms_body: 'Your guide is here.', attachment_url: pdf.url, attachment_name: 'Welcome guide.pdf' });
+  assert.equal(a.status, 200, JSON.stringify(a.data));
+  await onHttps(async () => {
+    const t = await req('POST', '/api/admin/automations/test', { id: a.data.id, channel: 'sms', to: '8325550142' }, { cookie: ownerCookie });
+    assert.equal(t.data.attachment, 'link');
+    assert.equal(sentTexts.at(-1).mediaUrl, null);
+    assert.equal(sentTexts.at(-1).body.split('\n').at(-1).endsWith(pdf.url), true);
+  });
+
+  // Email only: the text goes back to being plain.
+  const emailOnly = await req('PATCH', `/api/admin/automations/${a.data.id}`, { ...a.data, attachment_on: 'email' }, { cookie: ownerCookie });
+  assert.equal(emailOnly.status, 200, JSON.stringify(emailOnly.data));
+  assert.equal(emailOnly.data.attachment.on, 'email');
+  await req('POST', '/api/admin/automations/test', { id: a.data.id, channel: 'sms', to: '8325550142' }, { cookie: ownerCookie });
+  assert.equal(sentTexts.at(-1).body, 'Your guide is here.');
+  let emails = await captureEmails(() => req('POST', '/api/admin/automations/test', { id: a.data.id, channel: 'email', to: 'me@example.com' }, { cookie: ownerCookie }));
+  assert.equal(emails[0].attachments[0].filename, 'Welcome guide.pdf');
+  assert.equal(emails[0].attachments[0].content, TINY_PDF.toString('base64'));
+
+  // Text only: nothing on the email.
+  await req('PATCH', `/api/admin/automations/${a.data.id}`, { ...a.data, attachment_on: 'sms' }, { cookie: ownerCookie });
+  emails = await captureEmails(() => req('POST', '/api/admin/automations/test', { id: a.data.id, channel: 'email', to: 'me@example.com' }, { cookie: ownerCookie }));
+  assert.deepEqual(emails[0].attachments, []);
+
+  // A clone keeps the file; an empty address takes it off; saving other fields leaves it alone.
+  const c = await req('POST', `/api/admin/automations/${a.data.id}/clone`, null, { cookie: ownerCookie });
+  assert.equal(c.data.attachment.url, pdf.url);
+  const kept = await req('PATCH', `/api/admin/automations/${a.data.id}`, { name: 'Welcome guide v2', channel: 'both', trigger: 'before', body_html: 'Hi', sms_body: 'Your guide is here.' }, { cookie: ownerCookie });
+  assert.equal(kept.data.attachment.url, pdf.url);
+  const gone = await req('PATCH', `/api/admin/automations/${a.data.id}`, { ...kept.data, attachment_url: '' }, { cookie: ownerCookie });
+  assert.equal(gone.data.attachment, null);
+  assert.equal(gone.data.attachment_url, null);
+});
+
+test('an automation in the queue sends its attachment, and changing the file does not empty the queue', async () => {
+  freshLimits(); stubTwilio();
+  const pic = (await uploadAttachment(TINY_PNG)).data;
+  const pdf = (await uploadAttachment(TINY_PDF)).data;
+  const a = await mkAutomation({ name: 'Booked, with a file', channel: 'both', trigger: 'booked', offset_min: 0, sms_body: 'Thanks {{first_name}}!', attachment_url: pdf.url });
+  assert.equal(a.status, 200, JSON.stringify(a.data));
+  const day = nextWeekday(3);
+  const slots = await req('GET', `/api/public/b/${bizSlug}/e/discovery-call/slots?from=${day}&to=${day}&tz=America/Chicago`);
+  const booked = await req('POST', `/api/public/b/${bizSlug}/e/discovery-call/book`,
+    { start: slots.data.days[day].at(-1), timezone: 'America/Chicago', contact: { first_name: 'Attach', last_name: 'Ment', email: 'attach@example.com', phone: '7135557711' } });
+  assert.equal(booked.status, 200, JSON.stringify(booked.data));
+  const queued = () => db.all("SELECT * FROM scheduled_messages WHERE automation_id = ? AND status = 'queued'", a.data.id);
+  assert.equal(queued().length, 2);
+  // Swapping the file is a wording change: what is waiting still goes, with the new file.
+  const swapped = await req('PATCH', `/api/admin/automations/${a.data.id}`, { ...a.data, attachment_url: pic.url, attachment_name: 'map.png' }, { cookie: ownerCookie });
+  assert.equal(swapped.status, 200, JSON.stringify(swapped.data));
+  assert.equal(queued().length, 2);
+
+  const emails = await captureEmails(() => onHttps(async () => {
+    for (const m of queued()) assert.equal(await MSG.sendOne(m), 'sent');
+  }));
+  const mine = emails.filter((e) => e.to.includes('attach@example.com') && (e.attachments || []).some((x) => x.filename === 'map.png'));
+  assert.equal(mine.length, 1, 'the email carried the picture');
+  const text = sentTexts.find((t) => t.to === '+17135557711' && t.mediaUrl);
+  assert.ok(text, 'the text went as a picture message');
+  assert.equal(text.body, 'Thanks Attach!');
+});
+
+test('an automation can only attach a file its own company uploaded', async () => {
+  const pic = (await uploadAttachment(TINY_PNG)).data;
+  const other = pic.url.replace(/^\/u\/\d+\//, '/u/999999/');
+  assert.equal((await mkAutomation({ name: 'Borrowed', attachment_url: other })).status, 422);
+  assert.equal((await mkAutomation({ name: 'Elsewhere', attachment_url: 'https://example.com/a.png' })).status, 422);
+  assert.equal((await mkAutomation({ name: 'Missing', attachment_url: `/u/${mainBizId()}/${'0'.repeat(24)}.png` })).status, 422);
+  // And one that somehow points elsewhere sends nothing extra.
+  assert.equal(MSG.attachmentOf({ attachment_url: pic.url }, { id: 999999 }), null);
 });

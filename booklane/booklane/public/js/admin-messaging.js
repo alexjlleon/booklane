@@ -5,6 +5,8 @@
 
   const CHANNELS = { email: 'Email only', sms: 'Text only', both: 'Email and text' };
   const KINDS = { transactional: 'About their appointment', marketing: 'Promotional' };
+  const ATTACH_ON = { both: 'The email and the text', email: 'The email only', sms: 'The text only' };
+  const fileSize = (b) => (b >= 1048576 ? `${(b / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(b / 1024))} KB`);
   const stat = (k, v, s, color) => `<div class="stat"><div class="k">${esc(k)}</div><div class="v"${color ? ` style="color:${color}"` : ''}>${esc(String(v))}</div><div class="s">${s}</div></div>`;
 
   // Minutes <-> a friendly number + unit, so nobody has to type 4320.
@@ -256,6 +258,7 @@
       ${rows.map((a) => { const ts = teamsOf(a, d); return `<tr${a.active ? '' : ' style="opacity:.55"'}>
         <td><b>${esc(a.name)}</b>${a.active ? '' : ' <span class="pill lost">Off</span>'}${a.kind === 'marketing' ? ' <span class="pill quoted">Promotional</span>' : ''}
           ${a.subject ? `<div class="small muted">${esc(a.subject)}</div>` : ''}
+          ${a.attachment ? `<div class="small muted">Sends ${esc(a.attachment.name)}</div>` : ''}
           <div style="margin-top:4px">${ts.length ? ts.map((id) => `<span class="pill">${esc(teamName(id) || 'Team')}</span>`).join(' ') : '<span class="pill">Every team</span>'}</div></td>
         <td class="small">${esc(a.timing)}</td>
         <td class="small">${esc(CHANNELS[a.channel] || a.channel)}</td>
@@ -334,6 +337,16 @@
       </div>
 
       <div class="panel stack">
+        <h2>Attachment</h2>
+        <p class="desc" style="margin:0">Send a picture or a PDF along with this message, up to 5MB.</p>
+        <div id="att-box"></div>
+        <div id="att-on" class="stack">
+          ${A.field('Send it with', A.select('attachment_on', a ? (a.attachment_on || 'both') : 'both', ATTACH_ON))}
+          <div class="small muted" id="att-echo"></div>
+        </div>
+      </div>
+
+      <div class="panel stack">
         <div class="row between"><h2>Preview</h2><button type="button" class="btn btn-ghost btn-sm" data-preview>Refresh preview</button></div>
         <div id="preview-out"><span class="muted small">Press refresh to see this filled in with real booking details.</span></div>
         <hr>
@@ -361,8 +374,47 @@
         delete body.offset_n; delete body.offset_unit;
         body.event_type_ids = $$('[data-et]', el).filter((x) => x.checked).map((x) => Number(x.dataset.et));
         body.calendar_ids = $$('[data-cal]', el).filter((x) => x.checked).map((x) => Number(x.dataset.cal));
+        body.attachment_url = att ? att.url : '';
+        if (att) body.attachment_name = att.name;
         return body;
       };
+
+      // The file sent along. Kept here until the automation is saved.
+      let att = a && a.attachment ? { url: a.attachment.url, name: a.attachment.name, picture: a.attachment.picture, bytes: a.attachment.bytes } : null;
+      // Redrawn only when the file changes: redrawing on every field change would swap the
+      // button out from under a click that started in another field.
+      const drawAtt = () => {
+        $('#att-box', el).innerHTML = att
+          ? `<div class="row between" style="gap:10px"><div class="row" style="gap:10px;min-width:0">
+              ${att.picture ? `<img src="${esc(att.url)}" alt="" style="width:56px;height:56px;object-fit:cover;border-radius:8px;border:1px solid var(--line)">` : '<span class="pill">PDF</span>'}
+              <div style="min-width:0"><a href="${esc(att.url)}" target="_blank" rel="noopener"><b>${esc(att.name)}</b></a><div class="small muted">${att.bytes ? fileSize(att.bytes) : ''}</div></div></div>
+              <div class="row"><button type="button" class="btn btn-ghost btn-sm" data-att-pick>Replace</button><button type="button" class="btn btn-ghost btn-sm" data-att-remove>Remove</button></div></div>`
+          : '<button type="button" class="btn btn-ghost" data-att-pick>Choose a file</button>';
+        syncAtt();
+      };
+      const syncAtt = () => {
+        const ch = el.querySelector('[data-bind="channel"]').value;
+        const on = el.querySelector('[data-bind="attachment_on"]').value;
+        // Only ask where it goes when the automation sends both an email and a text.
+        $('#att-on', el).style.display = att ? '' : 'none';
+        $('#att-on .field', el).style.display = ch === 'both' ? '' : 'none';
+        if (!att) return;
+        const inEmail = ch !== 'sms' && on !== 'sms';
+        const inText = ch !== 'email' && on !== 'email';
+        const notes = [];
+        if (inEmail) notes.push('Attached to the email.');
+        if (inText) notes.push(att.picture
+          ? 'Shown as a picture inside the text (a picture message, US and Canada). It costs more than a plain text but is billed as one message however long the words are.'
+          : 'Phones do not reliably open a PDF inside a text, so the text gets a link to it on its last line.');
+        if (!inEmail && !inText) notes.push('This automation does not send the kind of message the attachment is set to go with, so it will not go out.');
+        $('#att-echo', el).textContent = notes.join(' ');
+      };
+      el.addEventListener('click', async (ev) => {
+        if (ev.target.closest('[data-att-remove]')) { att = null; return drawAtt(); }
+        if (!ev.target.closest('[data-att-pick]')) return;
+        const up = await A.pickUpload({ kind: 'attachment' });
+        if (up) { att = { url: up.url, name: up.name, picture: up.picture, bytes: up.bytes }; drawAtt(); }
+      });
 
       // Show only the fields the chosen channel actually uses.
       const syncChannel = () => {
@@ -381,9 +433,9 @@
         const rough = text.length;
         box.innerHTML = `About ${rough} characters before merge fields are filled in. ${/[^\u0000-\u007F]/.test(text) ? '<b>Contains a special character</b>, which halves how much fits per segment — straight quotes and no emoji keep it cheaper.' : ''}`;
       };
-      el.addEventListener('change', (ev) => { if (ev.target.matches('[data-bind="channel"]')) syncChannel(); syncTiming(); });
+      el.addEventListener('change', (ev) => { if (ev.target.matches('[data-bind="channel"]')) syncChannel(); syncTiming(); syncAtt(); });
       el.addEventListener('input', (ev) => { if (ev.target.matches('[data-bind="sms_body"]')) syncSeg(); if (ev.target.matches('[data-bind="offset_n"]')) syncTiming(); });
-      syncChannel(); syncTiming(); syncSeg();
+      syncChannel(); syncTiming(); syncSeg(); drawAtt();
 
       // Clicking a merge field drops it where the cursor was.
       el.addEventListener('click', (ev) => {
@@ -411,7 +463,9 @@
               <iframe style="width:100%;height:340px;border:1px solid var(--line);border-radius:12px;background:#fff;margin-top:6px" sandbox srcdoc="${esc(p.email_html)}"></iframe>` : ''}
             ${p.sms_text ? `<div style="margin-top:12px"><div class="small muted">Text message</div>
               <div class="panel" style="padding:12px;white-space:pre-wrap;background:#eef6ff;border-color:#cfe2f7">${esc(p.sms_text)}</div>
-              <div class="small muted" style="margin-top:4px">${p.sms.characters} characters · ${p.sms.encoding} · <b>${p.sms.segments} segment${p.sms.segments === 1 ? '' : 's'}</b>${p.sms.segments > 1 ? ' — you are billed per segment' : ''}</div></div>` : ''}`;
+              <div class="small muted" style="margin-top:4px">${p.sms.characters} characters · ${p.sms.encoding} · ${p.sms.picture ? '<b>picture message</b>, billed as one message' : `<b>${p.sms.segments} segment${p.sms.segments === 1 ? '' : 's'}</b>${p.sms.segments > 1 ? ' — you are billed per segment' : ''}`}</div>
+              ${p.attachment && p.attachment.sms === 'picture' ? `<img src="${esc(p.attachment.url)}" alt="" style="max-width:220px;border-radius:12px;border:1px solid var(--line);margin-top:8px;display:block">` : ''}</div>` : ''}
+            ${p.attachment && p.attachment.email && p.email_html ? `<div class="small muted" style="margin-top:8px">Attached to the email: <b>${esc(p.attachment.name)}</b> (${fileSize(p.attachment.bytes)})</div>` : ''}`;
         } catch (e) { out.innerHTML = `<div class="small" style="color:#c0392b">${esc(e.message)}</div>`; }
       });
 
