@@ -4292,3 +4292,232 @@ test('an automation can only attach a file its own company uploaded', async () =
   // And one that somehow points elsewhere sends nothing extra.
   assert.equal(MSG.attachmentOf({ attachment_url: pic.url }, { id: 999999 }), null);
 });
+
+// ---------- Booked customers and opt-outs that Availvo was never told about ----------
+const postHook = (url, body) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).then(async (r) => ({ status: r.status, data: await r.json().catch(() => null) }));
+
+test('a customer the CRM says has booked is never chased, whatever order things happen in', () => withAnyHour(async () => {
+  freshLimits(); stubTwilio();
+  db.run('DELETE FROM booked_contacts');
+  const { bizId, id } = pastCall(60 * 24);
+  await req('POST', '/api/admin/automations/templates', { group: 'not_booked' }, { cookie: ownerCookie });
+  await req('POST', '/api/admin/automations/templates', { group: 'no_show' }, { cookie: ownerCookie });
+  const on = await req('POST', '/api/admin/integrations/crm-booked', {}, { cookie: ownerCookie });
+  const url = on.data.url.replace(/^https?:\/\/[^/]+/, base);
+
+  // The contract is signed with an email Availvo has no call for, by the partner who was a guest.
+  db.run("UPDATE bookings SET guests = ? WHERE id = ?", JSON.stringify([{ name: 'Sam Ruiz', email: 'sam.partner@example.com' }]), id);
+  const r = await postHook(url, { email: 'Sam.Partner@example.com' });
+  assert.equal(r.data.matched, true, JSON.stringify(r.data));
+  assert.equal(r.data.booking_id, id);
+  assert.equal(db.get('SELECT outcome FROM bookings WHERE id = ?', id).outcome, 'booked');
+  assert.ok(MSG.bookedSince(db.get('SELECT * FROM bookings WHERE id = ?', id)), 'the customer on the call is known as booked too');
+
+  // The host answers the after-call question late and from memory: "2, not booked yet".
+  db.run("UPDATE bookings SET outcome = NULL, host_check_sent_at = ?, host_check_to = '+18325550111', host_check_answer = NULL WHERE id = ?", new Date().toISOString(), id);
+  const reply = MSG.handleInboundSms({ from: '+18325550111', body: '2', businessId: bizId });
+  assert.equal(reply.action, 'host_check');
+  assert.equal(reply.answer, 'booked');
+  assert.match(reply.reply, /already booked/);
+  assert.equal(db.get('SELECT outcome FROM bookings WHERE id = ?', id).outcome, 'booked');
+  assert.deepEqual(queuedFor(id, 'not_booked'), []);
+
+  // Someone marks it "not booked yet" by hand: the mark stands, but nothing is sent.
+  const marked = await req('POST', `/api/admin/bookings/${id}/outcome`, { outcome: 'not_booked' }, { cookie: ownerCookie });
+  assert.equal(marked.status, 200, JSON.stringify(marked.data));
+  assert.equal(db.get('SELECT outcome FROM bookings WHERE id = ?', id).outcome, 'not_booked');
+  assert.deepEqual(queuedFor(id, 'not_booked'), [], 'no nudges for a client');
+  // And one already in the outbox is stopped when its turn comes.
+  const auto = db.get("SELECT id FROM message_automations WHERE business_id = ? AND trigger = 'not_booked' AND active = 1", bizId);
+  const row = db.run("INSERT INTO scheduled_messages (business_id, automation_id, booking_id, channel, to_addr, status, send_after) VALUES (?,?,?,'email','dana.out@example.com','queued',?)", bizId, auto.id, id, Date.now() - 1000).lastId;
+  await MSG.processDue();
+  assert.deepEqual(Object.values(db.get('SELECT status, skip_reason FROM scheduled_messages WHERE id = ?', row)), ['skipped', 'they have booked']);
+
+  // A booking the CRM reports before any call exists is remembered for the call that follows.
+  db.run('DELETE FROM booked_contacts');
+  db.run("UPDATE bookings SET outcome = NULL, guests = '[]' WHERE id = ?", id);
+  db.run('DELETE FROM scheduled_messages WHERE booking_id = ?', id);
+  db.run("UPDATE bookings SET email = 'early.signer@example.com', phone = '7135550177' WHERE id = ?", id);
+  db.run("UPDATE bookings SET email = 'someone.else@example.com' WHERE id != ? AND email = 'early.signer@example.com'", id);
+  db.run("UPDATE bookings SET status = 'cancelled' WHERE id = ?", id);           // not findable yet
+  assert.equal((await postHook(url, { email: 'early.signer@example.com' })).data.matched, false);
+  db.run("UPDATE bookings SET status = 'confirmed' WHERE id = ?", id);
+  await req('POST', `/api/admin/bookings/${id}/outcome`, { outcome: 'not_booked' }, { cookie: ownerCookie });
+  assert.deepEqual(queuedFor(id, 'not_booked'), [], 'signed first, call marked afterwards: still no nudges');
+
+  // A client who misses a later meeting still hears about it; one who booked after the miss does not.
+  db.run("UPDATE booked_contacts SET booked_at = datetime('now', '-10 day')");
+  await req('POST', `/api/admin/bookings/${id}/outcome`, { outcome: 'no_show' }, { cookie: ownerCookie });
+  assert.ok(queuedFor(id, 'no_show').length > 0, 'booked before the missed call: the follow-up goes');
+  db.run("UPDATE booked_contacts SET booked_at = datetime('now')");
+  await MSG.processDue({ now: Date.now() + 30 * 86400000 });
+  assert.ok(db.all("SELECT skip_reason FROM scheduled_messages WHERE booking_id = ? AND status = 'skipped'", id).every((m) => m.skip_reason === 'they have booked'));
+
+  // Un-marking a call marked booked by mistake takes the customer back off the list.
+  db.run('DELETE FROM booked_contacts');
+  await req('POST', `/api/admin/bookings/${id}/outcome`, { outcome: 'booked' }, { cookie: ownerCookie });
+  assert.ok(MSG.bookedSince(db.get('SELECT * FROM bookings WHERE id = ?', id)));
+  await req('POST', `/api/admin/bookings/${id}/outcome`, { outcome: 'not_booked' }, { cookie: ownerCookie });
+  assert.equal(MSG.bookedSince(db.get('SELECT * FROM bookings WHERE id = ?', id)), null);
+  assert.ok(queuedFor(id, 'not_booked').length > 0, 'a mistake undone: follow-ups go again');
+
+  // The catch-up on boot fills the list from calls already marked booked.
+  await req('POST', `/api/admin/bookings/${id}/outcome`, { outcome: 'booked' }, { cookie: ownerCookie });
+  db.run('DELETE FROM booked_contacts');
+  assert.ok(MSG.backfillBooked() >= 1);
+  assert.ok(MSG.bookedSince(db.get('SELECT * FROM bookings WHERE id = ?', id)));
+
+  await req('POST', '/api/admin/integrations/crm-booked', { enabled: false }, { cookie: ownerCookie });
+  db.run('DELETE FROM message_automations WHERE business_id = ? AND template_key IS NOT NULL', bizId);
+  db.run('DELETE FROM booked_contacts');
+  db.run("UPDATE bookings SET outcome = NULL, status = 'confirmed' WHERE id = ?", id);
+}));
+
+test('a STOP that only Twilio heard still opts the customer out in Availvo', () => withAnyHour(async () => {
+  freshLimits(); stubTwilio();
+  const { bizId, id } = pastCall(60 * 24);
+  db.run('DELETE FROM sms_optouts WHERE business_id = ?', bizId);
+  db.run("UPDATE bookings SET phone = '7135550166' WHERE id = ?", id);
+  const a = await mkAutomation({ name: 'Text after', channel: 'sms', trigger: 'after', offset_min: 5, sms_body: 'Thanks for your time!' });
+  const b = await mkAutomation({ name: 'Text later', channel: 'sms', trigger: 'after', offset_min: 60 * 24 * 30, sms_body: 'Checking in.' });
+  db.run('DELETE FROM scheduled_messages WHERE booking_id = ?', id);
+  const first = db.run("INSERT INTO scheduled_messages (business_id, automation_id, booking_id, channel, to_addr, status, send_after) VALUES (?,?,?,'sms','+17135550166','queued',?)", bizId, a.data.id, id, Date.now() - 1000).lastId;
+  const later = db.run("INSERT INTO scheduled_messages (business_id, automation_id, booking_id, channel, to_addr, status, send_after) VALUES (?,?,?,'sms','+17135550166','queued',?)", bizId, b.data.id, id, Date.now() + 86400000).lastId;
+
+  // Twilio refuses: they texted STOP to the number, and the reply went to another app.
+  const realSend = smsLib.sendSms;
+  let tries = 0;
+  smsLib.sendSms = async () => { tries++; throw new smsLib.SmsError('Attempt to send to unsubscribed recipient', { status: 400, code: 21610 }); };
+  try { await MSG.processDue(); } finally { smsLib.sendSms = realSend; }
+  assert.equal(tries, 1);
+  assert.deepEqual(Object.values(db.get('SELECT status, skip_reason FROM scheduled_messages WHERE id = ?', first)), ['skipped', 'they replied STOP'], 'not retried');
+  assert.deepEqual(Object.values(db.get('SELECT status, skip_reason FROM scheduled_messages WHERE id = ?', later)), ['cancelled', 'they replied STOP'], 'the rest of their texts are dropped');
+  assert.equal(MSG.isOptedOut(bizId, '+17135550166'), true);
+  assert.equal(db.get('SELECT reason FROM sms_optouts WHERE business_id = ? AND phone = ?', bizId, '+17135550166').reason, 'opted out at Twilio');
+  assert.equal(db.get("SELECT error_code FROM sms_log WHERE to_addr = '+17135550166' ORDER BY id DESC LIMIT 1").error_code, '21610');
+  const list = await req('GET', '/api/admin/sms/optouts', null, { cookie: ownerCookie });
+  if (list.status === 200) assert.ok(list.data.some((o) => o.phone === '+17135550166'));
+
+  // A delivery report carrying the same error does it too.
+  db.run("INSERT INTO sms_log (business_id, direction, to_addr, body, status, provider_sid) VALUES (?, 'out', '+17135550155', 'hi', 'queued', 'SMreport21610')", bizId);
+  MSG.recordSmsStatus({ sid: 'SMreport21610', status: 'failed', errorCode: '21610' });
+  assert.equal(MSG.isOptedOut(bizId, '+17135550155'), true);
+
+  // The one-time catch-up reads the history: refused as unsubscribed, nothing delivered since.
+  db.run("DELETE FROM app_settings WHERE key = 'optouts_backfilled'");
+  db.run("INSERT INTO sms_log (business_id, direction, to_addr, body, status, error) VALUES (?, 'out', '+17135550144', 'hi', 'failed', 'Attempt to send to unsubscribed recipient')", bizId);
+  db.run("INSERT INTO sms_log (business_id, direction, to_addr, body, status, error) VALUES (?, 'out', '+17135550133', 'hi', 'failed', 'Attempt to send to unsubscribed recipient')", bizId);
+  db.run("INSERT INTO sms_log (business_id, direction, to_addr, body, status) VALUES (?, 'out', '+17135550133', 'hi again', 'delivered')", bizId);
+  MSG.backfillOptOuts();
+  assert.equal(MSG.isOptedOut(bizId, '+17135550144'), true);
+  assert.equal(MSG.isOptedOut(bizId, '+17135550133'), false, 'they texted START since: a later text was delivered');
+  // It runs once, so someone an admin takes off the list is not put straight back.
+  db.run('DELETE FROM sms_optouts WHERE business_id = ? AND phone = ?', bizId, '+17135550144');
+  assert.equal(MSG.backfillOptOuts(), 0);
+  assert.equal(MSG.isOptedOut(bizId, '+17135550144'), false);
+
+  db.run('DELETE FROM sms_optouts WHERE business_id = ?', bizId);
+  await req('DELETE', `/api/admin/automations/${a.data.id}`, null, { cookie: ownerCookie });
+  await req('DELETE', `/api/admin/automations/${b.data.id}`, null, { cookie: ownerCookie });
+}));
+
+test('a booking shows its own messages: what went out, what is going out, and what was held back', async () => {
+  freshLimits(); stubTwilio();
+  const MSG = require('../src/services/messaging');
+  const email = await mkAutomation({ name: 'Day before email', trigger: 'before', offset_min: 1440, subject: 'Tomorrow, {{first_name}}', body_html: 'See you tomorrow.' });
+  const text = await mkAutomation({ name: 'Two hours before text', channel: 'sms', trigger: 'before', offset_min: 120, sms_body: 'Hi {{first_name}}, see you at {{time}}.' });
+  const chase = await mkAutomation({ name: 'Missed you', trigger: 'no_show', offset_min: 60, subject: 'Sorry we missed you', body_html: 'Book again any time.' });
+  for (const a of [email, text, chase]) assert.equal(a.status, 200, JSON.stringify(a.data));
+
+  const day = nextWeekday(8);
+  const slots = await req('GET', `/api/public/b/${bizSlug}/e/discovery-call/slots?from=${day}&to=${day}&tz=America/Chicago`);
+  const bk = await req('POST', `/api/public/b/${bizSlug}/e/discovery-call/book`,
+    { start: slots.data.days[day][1], timezone: 'America/Chicago', contact: { first_name: 'Tina', last_name: 'Line', email: 'tina.line@example.com', phone: '7135557711' } });
+  assert.equal(bk.status, 200, JSON.stringify(bk.data));
+  const id = db.get("SELECT id FROM bookings WHERE email = 'tina.line@example.com'").id;
+  const view = () => req('GET', `/api/admin/bookings/${id}/messages`, null, { cookie: ownerCookie });
+  // The confirmation is sent just after the booking is answered.
+  for (let i = 0; i < 40 && !db.get("SELECT 1 x FROM email_log WHERE booking_id = ? AND kind = 'created'", id); i++) await new Promise((r) => setTimeout(r, 25));
+
+  let v = await view();
+  assert.equal(v.status, 200, JSON.stringify(v.data));
+  assert.equal(v.data.booking.name, 'Tina Line');
+  const names = (list) => list.map((m) => m.name);
+  assert.ok(names(v.data.upcoming).includes('Day before email') && names(v.data.upcoming).includes('Two hours before text'), JSON.stringify(v.data.upcoming));
+  const upText = v.data.upcoming.find((m) => m.name === 'Two hours before text');
+  assert.equal(upText.channel, 'sms');
+  assert.equal(upText.to, '+17135557711');
+  assert.match(upText.preview, /^Hi Tina, see you at /, 'shows what it will say');
+  assert.equal(v.data.upcoming.find((m) => m.name === 'Day before email').preview, 'Tomorrow, Tina');
+  const conf = v.data.sent.find((m) => m.name === 'Booking confirmation');
+  assert.ok(conf, 'the built-in confirmation is on the booking');
+  assert.equal(conf.to, 'tina.line@example.com');
+  assert.ok(v.data.sent.every((m) => m.to !== 'someone-else@example.com'));
+  assert.ok(v.data.on_outcome.some((a) => a.name === 'Missed you'), 'follow-ups that wait for the call to be marked are listed');
+  assert.ok(!names(v.data.upcoming).includes('Missed you'));
+
+  // Send the text; Twilio then reports it delivered.
+  const row = db.get('SELECT * FROM scheduled_messages WHERE booking_id = ? AND automation_id = ?', id, text.data.id);
+  db.run('UPDATE scheduled_messages SET send_after = ? WHERE id = ?', Date.now() - 1000, row.id);
+  await MSG.processDue();
+  v = await view();
+  let sentText = v.data.sent.find((m) => m.name === 'Two hours before text');
+  assert.ok(sentText, JSON.stringify([v.data.not_sent, v.data.upcoming]));
+  assert.match(sentText.preview, /^Hi Tina, see you at /);
+  assert.equal(sentText.delivery.state, 'pending');
+  MSG.recordSmsStatus({ sid: db.get('SELECT provider_sid FROM scheduled_messages WHERE id = ?', row.id).provider_sid, status: 'delivered' });
+  v = await view();
+  assert.equal(v.data.sent.find((m) => m.name === 'Two hours before text').delivery.state, 'delivered');
+  assert.ok(!names(v.data.upcoming).includes('Two hours before text'));
+
+  // Cancel the email by hand: it moves to "did not go out" with the reason, and can be put back.
+  const queuedEmail = v.data.upcoming.find((m) => m.name === 'Day before email');
+  assert.equal((await req('POST', `/api/admin/messages/${queuedEmail.id}/cancel`, {}, { cookie: ownerCookie })).status, 200);
+  v = await view();
+  const held = v.data.not_sent.find((m) => m.name === 'Day before email');
+  assert.equal(held.reason, 'cancelled by hand');
+  assert.equal(held.can_restore, true);
+  assert.equal((await req('POST', `/api/admin/messages/${held.id}/restore`, {}, { cookie: ownerCookie })).status, 200);
+
+  // Move the booking: the text that went out for the old time stays on its history, and both are queued again.
+  const moved = await req('POST', `/api/public/bookings/${bk.data.token}/reschedule`, { start: slots.data.days[day][4], timezone: 'America/Chicago' });
+  assert.equal(moved.status, 200, JSON.stringify(moved.data));
+  v = await view();
+  sentText = v.data.sent.find((m) => m.name === 'Two hours before text');
+  assert.ok(sentText, 'what went out before the move is still shown');
+  assert.match(sentText.note, /earlier time/);
+  assert.equal(sentText.delivery.state, 'delivered');
+  assert.ok(names(v.data.upcoming).includes('Two hours before text'), 'and it is scheduled again for the new time');
+  assert.ok(names(v.data.upcoming).includes('Day before email'));
+
+  // Another company cannot read it, and a signed-out visitor cannot either.
+  const other = await signup('timeline-other@test.dev', 'Timeline Other Co');
+  assert.equal((await req('GET', `/api/admin/bookings/${id}/messages`, null, { cookie: other })).status, 404);
+  assert.equal((await req('GET', `/api/admin/bookings/${id}/messages`)).status, 401);
+
+  // Cancelled: nothing is left going out.
+  await req('POST', `/api/public/bookings/${bk.data.token}/cancel`, { reason: 'test' });
+  v = await view();
+  assert.equal(v.data.upcoming.length, 0, JSON.stringify(v.data.upcoming));
+  assert.ok(v.data.not_sent.some((m) => m.reason === 'the booking was cancelled'));
+
+  for (const a of [email, text, chase]) await req('DELETE', `/api/admin/automations/${a.data.id}`, null, { cookie: ownerCookie });
+});
+
+test('a booking from before messages carried their booking still shows its confirmation', async () => {
+  const MSG = require('../src/services/messaging');
+  const bizId = mainBizId();
+  const et = db.get("SELECT id FROM event_types WHERE business_id = ? AND slug = 'discovery-call'", bizId);
+  const mk = (em) => db.run(`INSERT INTO bookings (business_id, event_type_id, token, start_utc, end_utc, name, email, status, created_at)
+    VALUES (?,?,?,?,?,?,?, 'confirmed', '2026-01-05 15:00:00')`, bizId, et.id, `old-${em}-${Date.now()}`, '2026-01-09T16:00:00.000Z', '2026-01-09T16:30:00.000Z', 'Old Timer', em).lastId;
+  const one = mk('old.one@example.com');
+  db.run("INSERT INTO email_log (business_id, to_addr, subject, status, created_at) VALUES (?, 'old.one@example.com', 'Confirmed: Discovery Call on Friday', 'sent', '2026-01-05 15:00:01')", bizId);
+  db.run("INSERT INTO email_log (business_id, to_addr, subject, status, created_at) VALUES (?, 'old.one@example.com', 'Reminder: Discovery Call', 'sent', '2026-01-08 16:00:00')", bizId);
+  let t = MSG.timelineFor(db.get('SELECT * FROM bookings WHERE id = ?', one));
+  assert.deepEqual(t.sent.map((m) => m.name), ['Booking confirmation', 'Reminder (built in, the day before)']);
+  // A second booking by the same person: later notices could belong to either, so only the confirmation is claimed.
+  mk('old.one@example.com');
+  t = MSG.timelineFor(db.get('SELECT * FROM bookings WHERE id = ?', one));
+  assert.deepEqual(t.sent.map((m) => m.name), ['Booking confirmation']);
+  db.run("DELETE FROM bookings WHERE email = 'old.one@example.com'");
+});

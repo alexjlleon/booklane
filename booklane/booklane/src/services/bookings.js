@@ -133,6 +133,7 @@ async function sendGuestEmails(kind, booking, recipients) {
       organizerName: business.name, organizerEmail: host?.email, attendeeName: b.name, attendeeEmail: b.email, guests: kind === 'removed' ? [email] : guestsOf(b), cancelled: off,
       sequence: off ? 2 : kind === 'rescheduled' || kind === 'reassigned' ? 1 : 0 });
     await sendEmail({
+      bookingId: b.id, kind: `guest:${kind}`,
       to: email, businessId: business.id, fromName: business.name, replyTo: host?.email || business.email, subject: copy.subject,
       html: layout(business, {
         heading: copy.heading,
@@ -167,6 +168,7 @@ async function sendBookingEmails(kind, booking, { oldHost, notifyCustomer = true
   const headings = { created: `You're booked, ${esc((b.name || '').split(' ')[0])}!`, rescheduled: `Your ${esc(noun)} was rescheduled`, cancelled: `Your ${esc(noun)} was cancelled`,
     reassigned: `Your ${esc(noun)} is now with ${esc(host?.name || 'a teammate')}` };
   if (kind !== 'reassigned' || notifyCustomer) await sendEmail({
+    bookingId: b.id, kind,
     to: b.email, businessId: business.id, fromName: business.name, replyTo: host?.email || business.email,
     subject: kind === 'cancelled' ? `Cancelled: ${summary}` : kind === 'reassigned' ? `Update: ${summary} on ${when} is now with ${host?.name || 'a teammate'}` : kind === 'rescheduled' ? `Rescheduled: ${summary} on ${when}` : `Confirmed: ${summary} on ${when}`,
     html: layout(business, {
@@ -189,6 +191,7 @@ async function sendBookingEmails(kind, booking, { oldHost, notifyCustomer = true
   for (const p of always) if (p.email !== custom) to.add(p.email);
   if (to.size) {
     await sendEmail({
+      bookingId: b.id, kind: `team:${kind}`,
       to: [...to], businessId: business.id,
       subject: `${kind === 'created' ? 'New booking' : kind === 'rescheduled' ? 'Rescheduled' : kind === 'reassigned' ? `Passed to ${host?.name}` : 'Cancelled'}: ${b.name} · ${T.formatDateTime(start, business.timezone, { weekday: 'short', month: 'short', year: undefined })}`,
       html: layout(business, {
@@ -343,7 +346,7 @@ async function rescheduleBooking(booking, startIso, tz) {
   const business = B.byId(b.business_id);
   if (b.lead_id) B.logActivity(business.id, b.lead_id, 'booking', `Call rescheduled to ${T.formatDateTime(startMs, business.timezone)}`);
   // The old "2 hours before" is now pointing at the wrong moment, so recompute the whole queue.
-  try { MSG.rescheduleQueued(b); MSG.scheduleFor(b, 'rescheduled'); } catch (e) { console.error('[messaging reschedule]', e.message); }
+  try { MSG.rescheduleQueued(b, { previousStart: booking.start_utc }); MSG.scheduleFor(b, 'rescheduled'); } catch (e) { console.error('[messaging reschedule]', e.message); }
   sendBookingEmails('rescheduled', b).catch((e) => console.error('[booking email]', e));
   return b;
 }
@@ -400,6 +403,7 @@ async function tellHostGuestsChanged(b, change, email) {
   if (b.lead_id) B.logActivity(business.id, b.lead_id, 'booking', `${b.name || b.email} ${change} ${email}`, { booking_id: b.id });
   if (!host?.email) return;
   await sendEmail({
+    bookingId: b.id, kind: 'team:guests',
     to: host.email, businessId: business.id, subject: `Guests changed: ${b.name || b.email} · ${T.formatDateTime(Date.parse(b.start_utc), business.timezone, { weekday: 'short', month: 'short', year: undefined })}`,
     html: layout(business, { heading: `${b.name || b.email} ${change} ${email}`, body: rows([['Event', et?.name], ['When', T.formatDateTime(Date.parse(b.start_utc), business.timezone)], ['Guests', guestsOf(b).join(', ') || 'None']]), cta: { label: 'Open in dashboard', url: B.linkFor(business, '/app#/bookings') } }),
   });
@@ -456,6 +460,7 @@ async function sendReminders() {
     await sendGuestEmails('reminder', b, guestsOf(b));
     if (handled.has(b.business_id)) continue;
     await sendEmail({
+      bookingId: b.id, kind: 'reminder',
       to: b.email, businessId: business.id, fromName: business.name, replyTo: business.email,
       subject: `Reminder: ${et?.name || `your ${nounOf(et)}`} with ${business.name}`,
       html: layout(business, { heading: 'See you soon!', body: rows([['When', T.formatDateTime(Date.parse(b.start_utc), b.invitee_tz || business.timezone)], ['Where', b.location]]), cta: { label: 'Reschedule or cancel', url: B.linkFor(business, `/booking/${b.token}`) } }),

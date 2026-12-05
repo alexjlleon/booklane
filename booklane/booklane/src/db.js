@@ -240,6 +240,15 @@ CREATE TABLE IF NOT EXISTS business_credentials (
   updated_at TEXT NOT NULL DEFAULT (datetime('now')),
   PRIMARY KEY (business_id, key)
 );
+-- People known to have booked the company (signed in the CRM, or a call marked booked), by email
+-- and by phone. A sales follow-up is never sent to one of them about a call from before they
+-- booked. The source is 'crm' or 'booking:<id>', so un-marking a call takes back only its own rows.
+CREATE TABLE IF NOT EXISTS booked_contacts (
+  business_id INTEGER NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL, value TEXT NOT NULL, source TEXT NOT NULL DEFAULT 'crm',
+  booked_at TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (business_id, kind, value, source)
+);
 CREATE TABLE IF NOT EXISTS sms_optouts (
   business_id INTEGER NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
   phone TEXT NOT NULL, reason TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')),
@@ -368,6 +377,21 @@ for (const sql of [
     id INTEGER PRIMARY KEY, business_id INTEGER, actor_id INTEGER, target_id INTEGER,
     action TEXT NOT NULL, detail TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')))`,
   'CREATE INDEX IF NOT EXISTS idx_admin_access_target ON admin_access_log (target_id, id)',
+  // Which booking a message was about, so a booking can show everything sent for it: the built-in
+  // confirmation, moved and cancelled notices, the plain reminder and the after-call host question,
+  // alongside its automations.
+  'ALTER TABLE email_log ADD COLUMN booking_id INTEGER',
+  'ALTER TABLE email_log ADD COLUMN kind TEXT',
+  'CREATE INDEX IF NOT EXISTS idx_email_log_booking ON email_log (booking_id)',
+  'ALTER TABLE sms_log ADD COLUMN booking_id INTEGER',
+  'ALTER TABLE sms_log ADD COLUMN kind TEXT',
+  'CREATE INDEX IF NOT EXISTS idx_sms_log_booking ON sms_log (booking_id)',
+  // The text an automation sent, to look up whether it arrived.
+  'ALTER TABLE scheduled_messages ADD COLUMN provider_sid TEXT',
+  // A reminder that went out before the booking moved stays on the booking's history: its
+  // automation's name at the time, and the appointment time it was sent for.
+  'ALTER TABLE scheduled_messages ADD COLUMN automation_name TEXT',
+  'ALTER TABLE scheduled_messages ADD COLUMN for_start TEXT',
 ]) { try { raw.exec(sql); } catch { /* column already exists */ } }
 
 // Booklane no longer takes payments. Drop what the shop, the paid sessions and the card providers

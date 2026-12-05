@@ -177,6 +177,15 @@ async function checkTwilio(bizId) {
       if (!hit) out.warning = `${c.from} is not a number on this Twilio account, so texts will be rejected.`;
       else if (hit.capabilities && hit.capabilities.sms === false) out.warning = `${c.from} cannot send SMS.`;
       else out.message += ` ${c.from} is ready to send.`;
+      // Where replies to the number go. If not here, STOP replies and hosts' answers never arrive.
+      if (hit) {
+        const here = `${baseUrl()}/api/public/sms/inbound`;
+        const set = String(hit.sms_url || '').trim();
+        if (set !== here && !out.warning) {
+          let host = ''; try { host = new URL(set).host; } catch { /* not set */ }
+          out.warning = `Replies to ${c.from} go to ${host || 'nowhere'}, not to Availvo, so customers' replies and hosts' answers to "did the call happen?" never arrive here. Opt-outs are still honoured: Twilio refuses the text and Availvo then stops texting that number. To receive replies here, set the number's "A message comes in" webhook in Twilio to ${here}`;
+        }
+      }
     } else if (c.service) {
       out.message += ' Using a Messaging Service.';
     }

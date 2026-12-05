@@ -96,7 +96,8 @@
     } else {
       actions = A.pill(b.status);
     }
-    return `<tr><td class="small" style="white-space:nowrap"><b>${esc(when)}</b></td>
+    actions += ` <button class="btn btn-ghost btn-sm" data-msgs="${b.id}" title="What was sent and what is scheduled for this booking">Messages</button>`;
+    return `<tr class="click" data-open-booking="${b.id}"><td class="small" style="white-space:nowrap"><b>${esc(when)}</b></td>
       <td><span class="pill" style="background:${esc(b.color || '#eee')}22;color:${esc(b.color || '#444')}">${esc(b.event_name || 'Call')}</span></td>
       <td><b>${who}</b><div class="small muted">${esc([b.email, b.phone].filter(Boolean).join(' · '))}</div>${b.cancel_reason ? `<div class="small muted">Reason: ${esc(b.cancel_reason)}</div>` : ''}</td>
       <td class="num" style="white-space:nowrap">${actions}</td></tr>`;
@@ -248,6 +249,67 @@
     });
   }
 
+  // Everything sent, still going out, or held back for one booking, so nobody has to look a
+  // booking up again on the Messages page.
+  const WHO = { customer: 'Customer', guest: 'Guest', team: 'Team', host: 'Host' };
+  const chan = (c) => `<span class="pill msg-chan ${c === 'sms' ? 'sms' : 'email'}">${c === 'sms' ? 'Text' : 'Email'}</span>`;
+  function msgRow(m, kind, canManage) {
+    const when = m.at ? A.dt(m.at, { weekday: 'short' }) : '';
+    const state = kind === 'sent'
+      ? (m.delivery ? `<span class="pill msg-${esc(m.delivery.state)}">${esc(m.delivery.label)}</span>` : '<span class="pill msg-delivered">Sent</span>')
+      : kind === 'upcoming' ? '<span class="pill msg-pending">Scheduled</span>'
+        : `<span class="pill msg-failed">${m.status === 'failed' ? 'Failed' : m.status === 'cancelled' ? 'Cancelled' : 'Skipped'}</span>`;
+    const act = canManage && m.source === 'automation'
+      ? (kind === 'upcoming' && m.can_cancel ? `<button type="button" class="btn btn-ghost btn-sm" data-msg-cancel="${m.id}">Cancel</button>` : kind === 'not_sent' && m.can_restore ? `<button type="button" class="btn btn-ghost btn-sm" data-msg-restore="${m.id}">Put back</button>` : '')
+      : '';
+    return `<div class="msg-row">
+      <div class="msg-when small">${kind === 'not_sent' ? `<span class="muted">Was due</span><br>` : ''}<b>${esc(when)}</b></div>
+      <div class="msg-what"><div><b>${esc(m.name)}</b> ${chan(m.channel)} ${state}</div>
+        <div class="small muted">${esc(WHO[m.audience] || 'Customer')}: ${esc(m.to || '')}${m.timing ? ` · ${esc(m.timing)}` : ''}${m.source === 'built_in' ? ' · built in' : ''}</div>
+        ${m.preview ? `<div class="small msg-preview">${esc(m.preview)}</div>` : ''}
+        ${m.delivery && m.delivery.detail ? `<div class="small msg-why">Why: ${esc(m.delivery.detail)}</div>` : ''}
+        ${m.reason ? `<div class="small msg-why">Why: ${esc(m.reason)}</div>` : ''}
+        ${m.note ? `<div class="small muted">${esc(m.note)}</div>` : ''}</div>
+      <div class="msg-act">${act}</div></div>`;
+  }
+  function messages(id) {
+    A.drawer('<div class="drawer-head"><div><div class="small muted">Booking</div><h2>Messages</h2></div><button class="icon-x" data-close-drawer aria-label="Close">&times;</button></div><div data-msgs-body><div class="empty-state"><span class="spinner"></span></div></div>', (el) => {
+      const body = $('[data-msgs-body]', el);
+      async function load() {
+        let d;
+        try { d = await api('GET', `/bookings/${id}/messages`); } catch (err) { body.innerHTML = `<div class="panel"><p class="muted">${esc(err.message)}</p></div>`; return; }
+        const b = d.booking;
+        const section = (title, desc, rows, kind, empty) => `<div class="panel"><h2>${title} <span class="muted" style="font-weight:normal">(${rows.length})</span></h2><p class="desc">${desc}</p>
+          ${rows.length ? `<div class="msg-list">${rows.map((m) => msgRow(m, kind, d.can_manage)).join('')}</div>` : `<p class="muted small" style="margin:0">${empty}</p>`}</div>`;
+        const gone = b.status === 'cancelled' ? 'This booking was cancelled, so nothing more goes out for it.' : '';
+        body.innerHTML = `<div class="panel"><div class="row between" style="align-items:flex-start;gap:12px"><div>
+            <div><b>${b.lead_id ? `<a href="#/leads/${b.lead_id}" data-close-drawer>${esc(b.name || b.email || 'Customer')}</a>` : esc(b.name || b.email || 'Customer')}</b></div>
+            <div class="small muted">${esc([b.email, b.phone].filter(Boolean).join(' · '))}</div>
+            <div class="small" style="margin-top:6px">${esc(b.event_name || 'Call')}, ${esc(A.dt(b.start_utc, { weekday: 'short', year: 'numeric' }))}${b.host ? ` with ${esc(b.host)}` : ''}</div></div>
+            <div>${A.pill(b.status)}</div></div>
+            ${b.opted_out ? '<div class="small msg-why" style="margin-top:8px">This number has opted out of texts, so texts to them are skipped. Emails still go.</div>' : ''}</div>
+          ${section('Going out', 'Scheduled for this booking and not sent yet.', d.upcoming, 'upcoming', gone || 'Nothing is waiting to go out for this booking.')}
+          ${d.on_outcome.length ? `<div class="panel"><h2>Start once the call is marked <span class="muted" style="font-weight:normal">(${d.on_outcome.length})</span></h2><p class="desc">Follow-ups that are only scheduled after someone marks how the call went.</p>
+            <div class="msg-list">${d.on_outcome.map((a) => `<div class="msg-row"><div class="msg-when small muted">${esc(a.when)}</div><div class="msg-what"><div><b>${esc(a.name)}</b> ${a.channel === 'both' ? `${chan('email')} ${chan('sms')}` : chan(a.channel)}</div><div class="small muted">${esc(a.timing)}</div></div><div class="msg-act"></div></div>`).join('')}</div></div>` : ''}
+          ${section('Already went out', 'Sent for this booking, oldest first. Texts show whether they were delivered.', d.sent, 'sent', 'Nothing has gone out for this booking yet.')}
+          ${d.not_sent.length ? section('Did not go out', 'Skipped, cancelled or failed, with the reason.', d.not_sent, 'not_sent', '') : ''}
+          ${d.can_manage ? '<p class="small muted" style="margin:4px 2px">Wording and timing are set on <a href="#/automations" data-close-drawer>Automations</a>.</p>' : ''}`;
+      }
+      el.addEventListener('click', async (e) => {
+        const c = e.target.closest('[data-msg-cancel]');
+        const r = e.target.closest('[data-msg-restore]');
+        if (!c && !r) return;
+        (c || r).disabled = true;
+        try {
+          if (c) await A.guard(() => api('POST', `/messages/${c.dataset.msgCancel}/cancel`, {}), 'Cancelled. It will not go out.');
+          else await A.guard(() => api('POST', `/messages/${r.dataset.msgRestore}/restore`, {}), 'Back in the queue');
+        } catch (err) { /* toast shown */ }
+        load();
+      });
+      load();
+    });
+  }
+
   // How a past call went. Picking one starts that outcome's follow-ups and stops the others.
   const OUTCOMES = { booked: ['Booked on the call', 'won'], not_booked: ['Showed, not booked yet', 'quoted'], no_show: ['No-show', 'lost'], invalid: ['Not a valid call', 'cancelled'] };
   function outcomeControl(b) {
@@ -264,7 +326,7 @@
   }
 
   A.bookingActions = {
-    reschedule, cancel, setNoShow, handoff, outcomeControl, setOutcome,
+    reschedule, cancel, setNoShow, handoff, outcomeControl, setOutcome, messages,
     /** Wire the outcome picker (a change event, not a click). Returns true when it handled it. */
     handleChange(e, done) {
       const o = e.target.closest('[data-outcome]');
@@ -280,6 +342,9 @@
       const c = e.target.closest('[data-cancel]'); if (c) { cancel(Number(c.dataset.cancel), done); return true; }
       const ns = e.target.closest('[data-noshow]'); if (ns) { setNoShow(Number(ns.dataset.noshow), true).then(done).catch(() => {}); return true; }
       const sh = e.target.closest('[data-showed]'); if (sh) { setNoShow(Number(sh.dataset.showed), false).then(done).catch(() => {}); return true; }
+      // The Messages button, or anywhere on a booking's row that is not itself a control.
+      const ms = e.target.closest('[data-msgs]') || (e.target.closest('a, button, input, select, label, textarea, [data-pick-cell], .outcome-ctl') ? null : e.target.closest('[data-open-booking]'));
+      if (ms) { messages(Number(ms.dataset.msgs || ms.dataset.openBooking)); return true; }
       return false;
     },
   };

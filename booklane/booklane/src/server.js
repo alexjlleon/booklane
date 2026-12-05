@@ -224,7 +224,10 @@ if (require.main === module) {
   const port = Number(process.env.PORT) || 3000;
   try { MSG.refreshUntouchedCopies(); } catch (e) { console.error('[templates]', e.message); }
   try { MSG.claimSharedTwilio(); } catch (e) { console.error('[twilio]', e.message); }
+  try { MSG.backfillOptOuts(); } catch (e) { console.error('[sms] opt-out catch-up', e.message); }
+  try { const n = MSG.backfillBooked(); if (n) console.log(`[crm booked] ${n} contact detail(s) of booked customers remembered`); } catch (e) { console.error('[crm booked]', e.message); }
   MSG.logSmsHealth();
+  MSG.logReplyRoutes().catch(() => {});
   MSG.noteTwilioAccountNames().then((n) => { if (n) MSG.logSmsHealth(); }).catch(() => {});
   http.createServer(app.handler).listen(port, () => {
     console.log(`${APP_NAME} running on ${baseUrl()} (port ${port})`);

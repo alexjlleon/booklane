@@ -38,12 +38,12 @@ function htmlToText(html) {
     .replace(/\n{3,}/g, '\n\n').trim();
 }
 
-async function sendEmail({ to, subject, html, text, attachments, replyTo, businessId, fromName }) {
+async function sendEmail({ to, subject, html, text, attachments, replyTo, businessId, fromName, bookingId, kind }) {
   const recipients = [].concat(to || []).map((s) => String(s).trim()).filter(Boolean);
   if (!recipients.length) return { status: 'skipped' };
   const held = holdReason(businessId);
   if (held) {
-    db.run('INSERT INTO email_log (business_id, to_addr, subject, html, status, provider, error) VALUES (?,?,?,?,?,?,?)', businessId, recipients.join(', '), subject, html, 'held', 'none', held);
+    db.run('INSERT INTO email_log (business_id, to_addr, subject, html, status, provider, error, booking_id, kind) VALUES (?,?,?,?,?,?,?,?,?)', businessId, recipients.join(', '), subject, html, 'held', 'none', held, bookingId || null, kind || null);
     return { status: 'failed', error: held };
   }
   let status = 'logged', provider = 'log', error = null;
@@ -69,8 +69,8 @@ async function sendEmail({ to, subject, html, text, attachments, replyTo, busine
   } else if (process.env.NODE_ENV !== 'test') {
     console.log(`[email:log] to=${recipients.join(',')} subject="${subject}"`);
   }
-  db.run('INSERT INTO email_log (business_id, to_addr, subject, html, status, provider, error) VALUES (?,?,?,?,?,?,?)',
-    businessId || null, recipients.join(', '), subject, html, status, provider, error);
+  db.run('INSERT INTO email_log (business_id, to_addr, subject, html, status, provider, error, booking_id, kind) VALUES (?,?,?,?,?,?,?,?,?)',
+    businessId || null, recipients.join(', '), subject, html, status, provider, error, bookingId || null, kind || null);
   if (error) console.warn('[email] failed:', error);
   return { status, error };
 }
