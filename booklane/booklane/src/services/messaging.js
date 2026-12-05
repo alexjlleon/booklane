@@ -933,21 +933,29 @@ function refreshUntouchedCopies() {
 
 // ---------------------------------------------------------------- after-call check to the host
 //
-// A few minutes after each call ends, the host gets a text asking whether the customer picked up.
-// Replying 1 records the call as held; 2 marks the booking a no-show, which also cancels any
-// follow-ups queued for it. Switched on per company (settings.host_check). Only people get it,
-// never market calendars, and only when they have a mobile number on their profile.
+// A few minutes after each call ends, the host gets a text asking how it went, with a link to a
+// page where one tap answers: booked, showed up but not booked yet, no-show, or not a valid call.
+// The answer sets the call's outcome, which starts the matching follow-ups and stops the others.
+// A link rather than "reply 1, 2, 3 or 4" because replies to a company's number often go to
+// another app (a shared inbox) and never reach us; a reply is still understood when it does.
+// Switched on per company (settings.host_check). Only people get it, never market calendars, and
+// only when they have a mobile number on their profile.
 
 const HOST_CHECK_WINDOW_MS = 16 * 3600000;   // never ask about a call that ended longer ago than this
 const HOST_REPLY_WINDOW = 48 * 3600000;      // a reply only counts against a question this recent
+const HOST_LINK_WINDOW = 30 * 86400000;      // the link in the text answers for this long
+const newHostCheckToken = () => require('crypto').randomBytes(12).toString('base64url');
+const hostCheckLink = (business, token) => B.linkFor(business, `/hc/${token}`);
 
 function hostCheckText(booking, business, host) {
-  const et = db.get('SELECT name FROM event_types WHERE id = ?', booking.event_type_id);
+  const et = db.get('SELECT name, kind, settings FROM event_types WHERE id = ?', booking.event_type_id);
   const tz = host.timezone || business.timezone;
   const who = String(booking.name || booking.email || 'the customer').trim().slice(0, 40);
-  return `${business.name}: did your ${T.formatTime(Date.parse(booking.start_utc), tz)} call with ${who}${et ? ` (${et.name})` : ''} happen? `
-    + 'Reply 1 if they booked on the call, 2 if they showed up but have not booked yet, 3 if it was a no-show, '
-    + 'or 4 if it was not a valid call (already booked or called the wrong department).';
+  // A venue's tour is a tour, not a call.
+  const ask = `${business.name}: how did your ${T.formatTime(Date.parse(booking.start_utc), tz)} ${et ? meetingNoun(et) : 'call'} with ${who}${et ? ` (${et.name})` : ''} go?`;
+  // Questions sent before the link existed have no token; those can still be answered by reply.
+  if (!booking.host_check_token) return `${ask} Reply 1 if they booked on the call, 2 if they showed up but have not booked yet, 3 if it was a no-show, or 4 if it was not a valid call.`;
+  return `${ask} Tap to answer: ${hostCheckLink(business, booking.host_check_token)}`;
 }
 
 /** Called from the job loop. Sends the after-call question for calls that have just ended. */
@@ -968,9 +976,10 @@ async function sendHostChecks({ now = Date.now() } = {}) {
       // Respect quiet hours in the host's own timezone; the next run picks it up in the morning.
       const due = holdForQuietHours(Date.parse(b.end_utc) + after, b.host_tz || business.timezone);
       if (due > now) continue;
+      b.host_check_token = b.host_check_token || newHostCheckToken();
       const body = hostCheckText(b, business, { timezone: b.host_tz });
       // Claim it first, so an overlapping run can never text the same question twice.
-      if (!db.run('UPDATE bookings SET host_check_sent_at = ?, host_check_to = ? WHERE id = ? AND host_check_sent_at IS NULL', new Date(now).toISOString(), to, b.id).changes) continue;
+      if (!db.run('UPDATE bookings SET host_check_sent_at = ?, host_check_to = ?, host_check_token = ? WHERE id = ? AND host_check_sent_at IS NULL', new Date(now).toISOString(), to, b.host_check_token, b.id).changes) continue;
       try {
         const r = await sms.sendSms({ businessId: id, to, body });
         db.run('INSERT INTO sms_log (business_id, direction, to_addr, from_addr, body, status, provider_sid, segments, booking_id, kind) VALUES (?,?,?,?,?,?,?,?,?,?)',
@@ -1040,6 +1049,31 @@ function setOutcome(bookingOrId, outcome, { by } = {}) {
 }
 
 /**
+ * Record a host's answer to the after-call question, from a text reply or from the link in the
+ * text. Returns the outcome the call ended up with, and whether the customer had already booked.
+ */
+function answerHostCheck(b, answer, { via = 'by text' } = {}) {
+  const host = db.get('SELECT name FROM users WHERE id = ?', b.host_user_id);
+  db.run('UPDATE bookings SET host_check_answer = ? WHERE id = ?', answer, b.id);
+  // The CRM already has them as booked: a "not yet" or "no-show" answered from memory must not
+  // undo that and start chasing a client.
+  const already = SALES_FOLLOW_UPS.includes(answer) && !!bookedSince(b, answer);
+  const outcome = already ? 'booked' : answer;
+  let queued = 0;
+  if (b.status !== 'cancelled') queued = setOutcome(b, outcome, { by: host ? `${host.name} (${via})` : via }).follow_ups_queued || 0;
+  return { outcome, already, follow_ups_queued: queued };
+}
+
+/** The call a host-check link points at, while the link still answers; else null. */
+function hostCheckByToken(token, now = Date.now()) {
+  const t = String(token || '');
+  if (!/^[A-Za-z0-9_-]{16}$/.test(t)) return null;
+  const b = db.get('SELECT * FROM bookings WHERE host_check_token = ?', t);
+  if (!b || !b.host_check_sent_at || Date.parse(b.host_check_sent_at) < now - HOST_LINK_WINDOW) return null;
+  return b;
+}
+
+/**
  * A reply from a host to the after-call question. Answers the most recent open question sent to
  * that number, then asks about the next one if more are waiting. Returns null when nobody asked
  * this number anything, so normal inbound handling carries on.
@@ -1057,13 +1091,7 @@ function handleHostReply(number, body, now = Date.now(), businessId = null) {
     return null;
   }
   const b = pending[0];
-  const host = db.get('SELECT name FROM users WHERE id = ?', b.host_user_id);
-  db.run('UPDATE bookings SET host_check_answer = ? WHERE id = ?', answer, b.id);
-  // The CRM already has them as booked: a "not yet" or "no-show" answered from memory must not
-  // undo that and start chasing a client.
-  const already = SALES_FOLLOW_UPS.includes(answer) && bookedSince(b, answer);
-  const outcome = already ? 'booked' : answer;
-  if (b.status !== 'cancelled') setOutcome(b, outcome, { by: host ? `${host.name} (by text)` : 'text' });
+  const { outcome, already } = answerHostCheck(b, answer, { via: 'by text' });
   const who = String(b.name || 'them').trim().split(/\s+/)[0];
   let reply = already ? `${who} has already booked, so they stay marked ${OUTCOME_LABEL.booked}.` : `Got it, ${who} is marked ${OUTCOME_LABEL[answer]}.`;
   const next = open()[0];
@@ -1313,7 +1341,7 @@ module.exports = {
   VARIABLES, TRIGGERS, contextFor, meetingNoun, prettyLocation, timeWithZone, render, matches, hydrateAutomation, dueAt, holdForQuietHours,
   scheduleFor, cancelQueued, rescheduleQueued, processDue, sendOne, isOptedOut, noteOptOut, backfillOptOuts,
   noteBooked, bookedSince, backfillBooked, logReplyRoutes,
-  refreshUntouchedCopies, sendHostChecks, handleHostReply, hostAnswerOf, hostCheckText, setOutcome, OUTCOMES, alertTeamOfReply,
+  refreshUntouchedCopies, sendHostChecks, handleHostReply, hostAnswerOf, hostCheckText, answerHostCheck, hostCheckByToken, OUTCOME_LABEL, setOutcome, OUTCOMES, alertTeamOfReply,
   recordSmsStatus, reconcileSmsStatuses, smsHealth, logSmsHealth, smsText,
   twilioSummary, sharedTwilioAccounts, claimSharedTwilio, noteTwilioAccountNames,
   preview, sampleContext, sendTest, describeTiming, handleInboundSms,

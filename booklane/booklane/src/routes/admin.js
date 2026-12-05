@@ -1641,7 +1641,7 @@ module.exports = function adminRoutes(app) {
       enabled: !!cfg.enabled, after_min: cfg.after_min ?? 10,
       texting_ready: sms.configured(b.id) && B.canText(b),
       missing_phone: hosts.filter((h) => !sms.normalizeNumber(h.phone)).map((h) => h.name),
-      sample: MSG.hostCheckText({ start_utc: new Date(Date.now() - 3600000).toISOString(), name: 'Dana Ruiz', event_type_id: 0 }, b, { timezone: b.timezone }),
+      sample: MSG.hostCheckText({ start_utc: new Date(Date.now() - 3600000).toISOString(), name: 'Dana Ruiz', event_type_id: 0, host_check_token: 'sample' }, b, { timezone: b.timezone }),
     };
   }
 
