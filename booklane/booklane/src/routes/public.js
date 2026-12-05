@@ -330,6 +330,38 @@ module.exports = function publicRoutes(app) {
       data: { business: publicBusiness(business), eventType: et ? publicEventType(et) : null, booking: bookingPublic(bk, et, business, host), reschedule: bool(req.query.reschedule) } }));
   });
 
+  // ---------- The host's one-tap answer to "how did the call go?" ----------
+  // The link in the after-call text. Opening it changes nothing (phones preview links before
+  // anyone taps them); only the buttons on the page do. The token is the host's key to this one
+  // call, and all it can do is say how that call went.
+  const hostCheckView = (bk) => {
+    const { et, business, host } = BK.bookingView(bk);
+    const hostTz = bk.host_user_id ? (db.get('SELECT timezone FROM users WHERE id = ?', bk.host_user_id) || {}).timezone : null;
+    return { business, call: { name: bk.name || bk.email || 'the customer', start: bk.start_utc, event_name: et?.name || null, host: host?.name || null,
+      timezone: T.isValidTz(hostTz) ? hostTz : business.timezone, status: bk.status, outcome: bk.outcome || null, noun: MSG.meetingNoun(et) } };
+  };
+  app.get('/hc/:token', (req, res) => {
+    const bk = MSG.hostCheckByToken(req.params.token);
+    res.set('X-Robots-Tag', 'noindex');
+    res.set('Cache-Control', 'no-store');
+    if (!bk) {
+      return res.html(page({ title: 'This link has expired', scripts: ['common.js', 'host-check.js'], data: { expired: true } }));
+    }
+    const v = hostCheckView(bk);
+    res.html(page({ title: `How did the call go? · ${v.business.name}`, business: v.business, scripts: ['common.js', 'host-check.js'],
+      data: { business: publicBusiness(v.business), call: v.call, token: req.params.token } }));
+  });
+  app.post('/api/public/host-check/:token', (req) => {
+    writeLimit(req);
+    const bk = MSG.hostCheckByToken(req.params.token);
+    if (!bk) throw new HttpError(404, 'This link has expired. You can still mark the call on the Bookings page.');
+    if (bk.status === 'cancelled') throw new HttpError(409, 'This call was cancelled, so there is nothing to mark.');
+    const answer = String(req.body?.answer || '');
+    if (!MSG.OUTCOMES.includes(answer)) throw new HttpError(422, 'Pick one of the four answers.');
+    const r = MSG.answerHostCheck(bk, answer, { via: 'from the text link' });
+    return { ok: true, outcome: r.outcome, already_booked: r.already, follow_ups_queued: r.follow_ups_queued };
+  });
+
   function bookingPublic(bk, et, business, host) {
     const start = Date.parse(bk.start_utc), end = Date.parse(bk.end_utc);
     const noun = BK.nounOf(et);

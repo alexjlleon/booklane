@@ -386,6 +386,10 @@ for (const sql of [
   'ALTER TABLE sms_log ADD COLUMN booking_id INTEGER',
   'ALTER TABLE sms_log ADD COLUMN kind TEXT',
   'CREATE INDEX IF NOT EXISTS idx_sms_log_booking ON sms_log (booking_id)',
+  // The link in the after-call text to the host: one tap answers how the call went. Replies to a
+  // company's number may go to another app, so the answer cannot depend on a reply reaching us.
+  'ALTER TABLE bookings ADD COLUMN host_check_token TEXT',
+  'CREATE INDEX IF NOT EXISTS idx_bookings_host_check_token ON bookings (host_check_token)',
   // The text an automation sent, to look up whether it arrived.
   'ALTER TABLE scheduled_messages ADD COLUMN provider_sid TEXT',
   // A reminder that went out before the booking moved stays on the booking's history: its

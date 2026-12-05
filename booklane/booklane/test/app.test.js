@@ -3423,7 +3423,7 @@ test('after the call the host is texted once and answers 1, 2 or 3', () => withA
 
   let view = await req('GET', '/api/admin/automations', null, { cookie: ownerCookie });
   assert.equal(view.data.host_check.enabled, false, 'off by default');
-  assert.match(view.data.host_check.sample, /Reply 1 if they booked on the call, 2 if they showed up but have not booked yet, 3 if it was a no-show, or 4 if it was not a valid call \(already booked or called the wrong department\)/);
+  assert.match(view.data.host_check.sample, /how did your .* call with Dana Ruiz go\? Tap to answer: https?:\/\/\S+\/hc\/sample$/, 'the question carries a link, not reply instructions');
   const followUp = db.run("INSERT INTO scheduled_messages (business_id, booking_id, channel, to_addr, status, send_after) VALUES (?,?,'email','x@x.dev','queued',?)", bizId, id, Date.now() + 86400000).lastId;
 
   assert.equal((await MSG.sendHostChecks()).sent, 0, 'not sent while switched off');
@@ -4521,3 +4521,71 @@ test('a booking from before messages carried their booking still shows its confi
   assert.deepEqual(t.sent.map((m) => m.name), ['Booking confirmation']);
   db.run("DELETE FROM bookings WHERE email = 'old.one@example.com'");
 });
+
+test('the host answers the after-call question from the link in the text, with no reply needed', () => withAnyHour(async () => {
+  freshLimits(); stubTwilio();
+  const MSG = require('../src/services/messaging');
+  const { bizId, owner, id } = pastCall();
+  db.run("UPDATE users SET phone = '(832) 555-7000' WHERE id = ?", owner.id);
+  await req('PUT', '/api/admin/automations/host-check', { enabled: true, after_min: 10 }, { cookie: ownerCookie });
+  const chase = await mkAutomation({ name: 'Still deciding', trigger: 'not_booked', offset_min: 60, subject: 'Any questions?', body_html: 'Here if you need us.' });
+  assert.equal(chase.status, 200, JSON.stringify(chase.data));
+
+  assert.ok((await MSG.sendHostChecks()).sent >= 1);
+  const text = sentTexts.filter((t) => t.to === '+18325557000' && /Dana Ruiz/.test(t.body)).pop().body;
+  const m = /Tap to answer: (https?:\/\/\S+)\/hc\/([A-Za-z0-9_-]{16})$/.exec(text);
+  assert.ok(m, text);
+  assert.ok(!/Reply 1/.test(text), 'no reply instructions: replies may go to another app');
+  const token = m[2];
+  assert.equal(db.get('SELECT host_check_token FROM bookings WHERE id = ?', id).host_check_token, token);
+
+  // Opening the link shows the page and changes nothing (phones preview links before anyone taps).
+  const pageRes = await fetch(`${base}/hc/${token}`);
+  assert.equal(pageRes.status, 200);
+  const html = await pageRes.text();
+  assert.match(html, /host-check\.js/);
+  assert.match(html, /Dana Ruiz/);
+  assert.equal(db.get('SELECT outcome FROM bookings WHERE id = ?', id).outcome, null, 'a preview of the link marks nothing');
+
+  // One tap: showed up, not booked yet. The follow-up starts.
+  let r = await req('POST', `/api/public/host-check/${token}`, { answer: 'not_booked' });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.equal(r.data.outcome, 'not_booked');
+  assert.ok(r.data.follow_ups_queued >= 1);
+  assert.deepEqual(Object.values(db.get('SELECT outcome, host_check_answer FROM bookings WHERE id = ?', id)), ['not_booked', 'not_booked']);
+  assert.equal(db.get("SELECT status FROM scheduled_messages WHERE booking_id = ? AND automation_id = ?", id, chase.data.id).status, 'queued');
+  // It no longer waits for a text reply.
+  const stray = MSG.handleInboundSms({ from: '+18325557000', body: '3' });
+  assert.notEqual(stray.booking_id, id);
+  assert.equal(db.get('SELECT outcome FROM bookings WHERE id = ?', id).outcome, 'not_booked');
+
+  // Changing the answer: they booked. The chase is dropped.
+  r = await req('POST', `/api/public/host-check/${token}`, { answer: 'booked' });
+  assert.equal(r.data.outcome, 'booked');
+  assert.equal(db.get("SELECT COUNT(*) c FROM scheduled_messages WHERE booking_id = ? AND automation_id = ? AND status = 'queued'", id, chase.data.id).c, 0);
+  // Booked by the CRM: a later "no-show" tap does not undo it.
+  r = await req('POST', `/api/public/host-check/${token}`, { answer: 'no_show' });
+  assert.equal(r.data.outcome, 'booked');
+  assert.equal(r.data.already_booked, true);
+
+  // Bad answers, wrong and expired links.
+  assert.equal((await req('POST', `/api/public/host-check/${token}`, { answer: 'maybe' })).status, 422);
+  assert.equal((await req('POST', '/api/public/host-check/AAAAAAAAAAAAAAAA', { answer: 'booked' })).status, 404);
+  db.run('UPDATE bookings SET host_check_sent_at = ? WHERE id = ?', new Date(Date.now() - 31 * 86400000).toISOString(), id);
+  assert.equal((await req('POST', `/api/public/host-check/${token}`, { answer: 'booked' })).status, 404, 'the link stops answering after 30 days');
+  const gone = await fetch(`${base}/hc/${token}`);
+  assert.equal(gone.status, 200);
+  assert.match(await gone.text(), /"expired":true/);
+
+  // A tour is called a tour.
+  const et = db.get('SELECT event_type_id e FROM bookings WHERE id = ?', id).e;
+  const was = db.get('SELECT name FROM event_types WHERE id = ?', et).name;
+  db.run("UPDATE event_types SET name = 'Venue Tour' WHERE id = ?", et);
+  assert.match(MSG.hostCheckText({ ...db.get('SELECT * FROM bookings WHERE id = ?', id) }, require('../src/services/business').byId(bizId), {}), /how did your .* tour with Dana Ruiz \(Venue Tour\) go\?/);
+  db.run('UPDATE event_types SET name = ? WHERE id = ?', was, et);
+
+  db.run('DELETE FROM booked_contacts WHERE business_id = ?', bizId);
+  db.run("UPDATE bookings SET outcome = NULL, status = 'confirmed', host_check_sent_at = NULL, host_check_answer = NULL, host_check_token = NULL WHERE id = ?", id);
+  await req('PUT', '/api/admin/automations/host-check', { enabled: false, after_min: 10 }, { cookie: ownerCookie });
+  await req('DELETE', `/api/admin/automations/${chase.data.id}`, null, { cookie: ownerCookie });
+}));
