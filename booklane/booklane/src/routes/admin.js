@@ -569,6 +569,15 @@ module.exports = function adminRoutes(app) {
     return bk;
   };
 
+  // Everything sent, still going out, or held back for one booking. Anyone who can see the booking
+  // list can read it; cancelling a queued message stays an admin's job (the messages routes).
+  app.get('/api/admin/bookings/:id/messages', (req) => {
+    requireRole('host')(req);
+    const bk = db.get('SELECT * FROM bookings WHERE id = ? AND business_id = ?', int(req.params.id), bid(req));
+    if (!bk) throw new HttpError(404, 'Booking not found');
+    return { ...MSG.timelineFor(bk), can_manage: (ROLE_RANK[req.membership.role] || 0) >= ROLE_RANK.admin };
+  });
+
   // Mark whether the customer showed up. Only for calls that have already started, and reversible,
   // because the button is one click from the meeting list and mistakes happen.
   app.post('/api/admin/bookings/:id/no-show', (req) => {

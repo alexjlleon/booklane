@@ -327,3 +327,22 @@ html.in-app { -webkit-tap-highlight-color: transparent; }
 .kit-card a { color: var(--brand); font-weight: 600; }
 .kit-card .input { font-family: inherit; color: var(--ink); }
 @media (max-width: 1100px) { .kit-preview-col { position: static; } }
+
+/* One booking's messages: sent, scheduled and held back */
+.msg-list { display: flex; flex-direction: column; }
+.msg-row { display: grid; grid-template-columns: 136px 1fr auto; gap: 12px; padding: 11px 0; border-top: 1px solid #eeecf3; align-items: start; }
+.msg-row:first-child { border-top: 0; padding-top: 2px; }
+.msg-what { min-width: 0; }
+.msg-what .pill { font-size: 11px; padding: 2px 7px; vertical-align: 1px; }
+.msg-preview { margin-top: 4px; color: #3b3848; white-space: pre-wrap; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.msg-why { margin-top: 4px; color: #8a4b00; }
+.pill.msg-chan.email { background: #ecebff; color: #4633c9; }
+.pill.msg-chan.sms { background: #e7f2fb; color: #1d5f8f; }
+.pill.msg-delivered { background: #e6f6ee; color: #17744a; }
+.pill.msg-pending { background: #fff4e5; color: #8a4b00; }
+.pill.msg-failed { background: #fde9e9; color: #a22929; }
+@media (max-width: 640px) {
+  .msg-row { grid-template-columns: 1fr auto; }
+  .msg-when { grid-column: 1 / -1; }
+  .msg-when br { display: none; }
+}

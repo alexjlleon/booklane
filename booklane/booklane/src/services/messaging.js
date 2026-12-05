@@ -376,9 +376,14 @@ function cancelQueued(bookingId, reason = 'the booking was cancelled') {
  * A moved booking needs its before/after messages recomputed against the new time. That includes
  * reminders that already went out for the old time: the outbox key is automation + booking +
  * channel, so a "1 day before" sent for Friday would otherwise block the one for the new Tuesday.
- * What was sent stays on record in the email and text logs.
+ * What was sent stays on the booking's history, marked with the time it was sent for.
  */
-function rescheduleQueued(booking) {
+function rescheduleQueued(booking, { previousStart } = {}) {
+  // What already went out stays on the booking's history. Taking the automation off the row frees
+  // the outbox key for the new time, so its name and the time it was sent for are kept on the row.
+  db.run(`UPDATE scheduled_messages SET automation_name = (SELECT name FROM message_automations a WHERE a.id = scheduled_messages.automation_id),
+      for_start = COALESCE(?, for_start), automation_id = NULL
+    WHERE booking_id = ? AND status = 'sent' AND automation_id IN (SELECT id FROM message_automations WHERE trigger IN ('before', 'after'))`, previousStart || null, booking.id);
   db.run(`DELETE FROM scheduled_messages WHERE booking_id = ?
     AND automation_id IN (SELECT id FROM message_automations WHERE trigger IN ('before', 'after'))`, booking.id);
   cancelQueued(booking.id, 'the booking moved, so this was rescheduled');
@@ -532,14 +537,14 @@ async function sendOne(msg) {
       const { text: body, mediaUrl } = textFor(a, ctx, msg.to_addr);
       if (!body) throw new Error('The text came out empty');
       const r = await sms.sendSms({ businessId: business.id, to: msg.to_addr, body, mediaUrl });
-      db.run('INSERT INTO sms_log (business_id, direction, to_addr, from_addr, body, status, provider_sid, segments, media_url) VALUES (?,?,?,?,?,?,?,?,?)',
-        business.id, 'out', msg.to_addr, r.from || sms.sender(business.id), body, r.status || 'sent', r.sid, r.segments, mediaUrl || null);
-      db.run("UPDATE scheduled_messages SET status = 'sent', sent_at = datetime('now'), body = ?, last_error = NULL WHERE id = ?", body, msg.id);
+      db.run('INSERT INTO sms_log (business_id, direction, to_addr, from_addr, body, status, provider_sid, segments, media_url, booking_id, kind) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+        business.id, 'out', msg.to_addr, r.from || sms.sender(business.id), body, r.status || 'sent', r.sid, r.segments, mediaUrl || null, booking.id, 'automation');
+      db.run("UPDATE scheduled_messages SET status = 'sent', sent_at = datetime('now'), body = ?, provider_sid = ?, last_error = NULL WHERE id = ?", body, r.sid || null, msg.id);
       return 'sent';
     }
     const subject = render(a.subject || `${ctx.session} with ${business.name}`, ctx).text;
     const html = emailHtml(business, a, ctx);
-    const r = await sendEmail({ to: msg.to_addr, businessId: business.id, fromName: business.name, replyTo: business.email, subject, html, attachments: emailAttachments(a, business) });
+    const r = await sendEmail({ to: msg.to_addr, businessId: business.id, fromName: business.name, replyTo: business.email, subject, html, attachments: emailAttachments(a, business), bookingId: booking.id, kind: 'automation' });
     if (r.status === 'failed') throw new Error(r.error || 'the email provider rejected it');
     db.run("UPDATE scheduled_messages SET status = 'sent', sent_at = datetime('now'), subject = ?, body = ?, last_error = NULL WHERE id = ?", subject, html, msg.id);
     return 'sent';
@@ -549,8 +554,8 @@ async function sendOne(msg) {
     if (msg.channel === 'sms' && isUnsubscribedError(e)) {
       noteOptOut(business.id, msg.to_addr, 'opted out at Twilio');
       db.run("UPDATE scheduled_messages SET status = 'skipped', skip_reason = 'they replied STOP', last_error = ? WHERE id = ?", clampStr(e.message, 300), msg.id);
-      db.run('INSERT INTO sms_log (business_id, direction, to_addr, body, status, error, error_code) VALUES (?,?,?,?,?,?,?)',
-        business.id, 'out', msg.to_addr, textFor(a, ctx, msg.to_addr).text, 'failed', SMS_ERRORS[21610], '21610');
+      db.run('INSERT INTO sms_log (business_id, direction, to_addr, body, status, error, error_code, booking_id, kind) VALUES (?,?,?,?,?,?,?,?,?)',
+        business.id, 'out', msg.to_addr, textFor(a, ctx, msg.to_addr).text, 'failed', SMS_ERRORS[21610], '21610', booking.id, 'automation');
       return 'skipped';
     }
     const attempts = (msg.attempts || 0) + 1;
@@ -560,8 +565,8 @@ async function sendOne(msg) {
       // Back off, so a provider having a bad minute is not hammered.
       fatal ? msg.send_after : Date.now() + attempts * 5 * 60000, msg.id);
     if (msg.channel === 'sms') {
-      db.run('INSERT INTO sms_log (business_id, direction, to_addr, body, status, error) VALUES (?,?,?,?,?,?)',
-        business.id, 'out', msg.to_addr, textFor(a, ctx, msg.to_addr).text, 'failed', clampStr(e.message, 300));
+      db.run('INSERT INTO sms_log (business_id, direction, to_addr, body, status, error, booking_id, kind) VALUES (?,?,?,?,?,?,?,?)',
+        business.id, 'out', msg.to_addr, textFor(a, ctx, msg.to_addr).text, 'failed', clampStr(e.message, 300), booking.id, 'automation');
     }
     return fatal ? 'failed' : 'retry';
   }
@@ -968,12 +973,12 @@ async function sendHostChecks({ now = Date.now() } = {}) {
       if (!db.run('UPDATE bookings SET host_check_sent_at = ?, host_check_to = ? WHERE id = ? AND host_check_sent_at IS NULL', new Date(now).toISOString(), to, b.id).changes) continue;
       try {
         const r = await sms.sendSms({ businessId: id, to, body });
-        db.run('INSERT INTO sms_log (business_id, direction, to_addr, from_addr, body, status, provider_sid, segments) VALUES (?,?,?,?,?,?,?,?)',
-          id, 'out', to, r.from || sms.sender(id), body, r.status || 'sent', r.sid, r.segments);
+        db.run('INSERT INTO sms_log (business_id, direction, to_addr, from_addr, body, status, provider_sid, segments, booking_id, kind) VALUES (?,?,?,?,?,?,?,?,?,?)',
+          id, 'out', to, r.from || sms.sender(id), body, r.status || 'sent', r.sid, r.segments, b.id, 'host_check');
         sent++;
       } catch (e) {
         if (isUnsubscribedError(e)) noteOptOut(id, to, 'opted out at Twilio');
-        db.run('INSERT INTO sms_log (business_id, direction, to_addr, body, status, error) VALUES (?,?,?,?,?,?)', id, 'out', to, body, 'failed', clampStr(e.message, 300));
+        db.run('INSERT INTO sms_log (business_id, direction, to_addr, body, status, error, booking_id, kind) VALUES (?,?,?,?,?,?,?,?)', id, 'out', to, body, 'failed', clampStr(e.message, 300), b.id, 'host_check');
       }
     }
   }
@@ -1105,6 +1110,164 @@ function alertTeamOfReply(businessId, number, body) {
     reply: proposal ? `Thanks! ${business.name} will text you a proposal shortly.` : null };
 }
 
+// ---------------------------------------------------------------- one booking's messages
+//
+// Everything about one booking in one place: what has gone out, what is still going out, and what
+// was held back and why. Automations come from the outbox; the built-in emails (confirmation,
+// moved, cancelled, the plain reminder) and the after-call question to the host come from the
+// email and text logs, which carry the booking they were about.
+
+const BUILT_IN = {
+  created: 'Booking confirmation', rescheduled: 'Rescheduled notice', cancelled: 'Cancellation notice',
+  reassigned: 'New host notice', reminder: 'Reminder (built in, the day before)',
+  'guest:created': 'Guest invite', 'guest:rescheduled': 'Guest rescheduled notice', 'guest:cancelled': 'Guest cancellation notice',
+  'guest:reassigned': 'Guest new host notice', 'guest:removed': 'Guest removed notice', 'guest:reminder': 'Guest reminder',
+  'team:created': 'Team alert: new booking', 'team:rescheduled': 'Team alert: rescheduled', 'team:cancelled': 'Team alert: cancelled',
+  'team:reassigned': 'Team alert: passed on', 'team:guests': 'Team alert: guests changed',
+};
+const audienceOf = (kind) => (String(kind).startsWith('guest:') ? 'guest' : String(kind).startsWith('team:') ? 'team' : 'customer');
+const toMs = (s) => (s ? Date.parse(/[zZ]$|[+-]\d\d:?\d\d$/.test(s) ? s : `${String(s).replace(' ', 'T')}Z`) : NaN);
+const iso = (s) => { const t = typeof s === 'number' ? s : toMs(s); return Number.isFinite(t) ? new Date(t).toISOString() : null; };
+
+/** Whether a text arrived: Twilio's last word on it, in plain words. */
+function deliveryOf(log) {
+  if (!log) return null;
+  const st = String(log.status || '').toLowerCase();
+  if (st === 'delivered' || st === 'read') return { state: 'delivered', label: 'Delivered' };
+  if (st === 'undelivered' || st === 'failed') return { state: 'failed', label: 'Not delivered', detail: log.error || (log.error_code ? `Twilio error ${log.error_code}` : null) };
+  return { state: 'pending', label: 'Sent, no delivery report yet' };
+}
+
+/** The text-log row for a text an automation sent: by Twilio's id, or for older rows by who, what and when. */
+function smsLogFor(m) {
+  if (m.provider_sid) {
+    const hit = db.get("SELECT status, error, error_code FROM sms_log WHERE provider_sid = ? AND direction = 'out' ORDER BY id DESC LIMIT 1", m.provider_sid);
+    if (hit) return hit;
+  }
+  if (!m.sent_at || !m.body) return null;
+  return db.get(`SELECT status, error, error_code FROM sms_log WHERE business_id = ? AND direction = 'out' AND to_addr = ? AND body = ?
+    AND created_at BETWEEN datetime(?, '-10 minute') AND datetime(?, '+10 minute') ORDER BY id DESC LIMIT 1`, m.business_id, m.to_addr, m.body, m.sent_at, m.sent_at) || null;
+}
+
+function timelineFor(booking, { now = Date.now() } = {}) {
+  const business = B.byId(booking.business_id);
+  const et = db.get('SELECT id, name, kind, settings FROM event_types WHERE id = ?', booking.event_type_id);
+  const host = booking.host_user_id ? db.get('SELECT name, phone, is_resource FROM users WHERE id = ?', booking.host_user_id) : null;
+  const start = Date.parse(booking.start_utc);
+  const end = Date.parse(booking.end_utc);
+  const upcoming = [], sent = [], notSent = [];
+  let ctx = null;
+  const context = () => { if (!ctx) ctx = contextFor(booking); return ctx; };
+
+  // ---- automations, from the outbox
+  const rows = db.all(`SELECT m.*, a.name a_name, a.trigger a_trigger, a.offset_min a_offset, a.active a_active, a.channel a_channel
+    FROM scheduled_messages m LEFT JOIN message_automations a ON a.id = m.automation_id WHERE m.booking_id = ? ORDER BY m.send_after, m.id`, booking.id);
+  for (const m of rows) {
+    const item = {
+      id: m.id, source: 'automation', audience: 'customer', channel: m.channel, to: m.to_addr,
+      name: m.a_name || m.automation_name || 'Automation (since deleted)',
+      timing: m.a_trigger ? describeTiming({ trigger: m.a_trigger, offset_min: m.a_offset }) : null,
+    };
+    if (m.status === 'queued') {
+      item.at = iso(m.send_after);
+      // What it will say, as it stands right now. The real one is rendered at the moment it goes.
+      try {
+        const a = hydrateAutomation(db.get('SELECT * FROM message_automations WHERE id = ?', m.automation_id));
+        if (a && m.channel === 'sms') item.preview = textFor(a, context(), m.to_addr).text;
+        if (a && m.channel === 'email') item.preview = render(a.subject || `${context().session} with ${business.name}`, context()).text;
+      } catch { /* a preview is a nicety */ }
+      if (m.attempts && m.last_error) item.note = `Tried ${m.attempts} time${m.attempts === 1 ? '' : 's'} and will try again: ${m.last_error}`;
+      item.can_cancel = true;
+      upcoming.push(item);
+    } else if (m.status === 'sent') {
+      item.at = iso(m.sent_at);
+      item.preview = m.channel === 'sms' ? m.body : m.subject;
+      if (m.channel === 'sms') item.delivery = deliveryOf(smsLogFor(m)) || { state: 'pending', label: 'Sent' };
+      if (m.for_start) item.note = `Sent for the earlier time, ${T.formatDateTime(Date.parse(m.for_start), business.timezone)}, before this booking moved`;
+      sent.push(item);
+    } else {
+      item.at = iso(m.send_after);
+      item.status = m.status;
+      item.reason = m.status === 'failed' ? (m.last_error || 'it could not be sent') : (m.skip_reason || (m.status === 'cancelled' ? 'cancelled' : 'skipped'));
+      item.can_restore = m.status === 'cancelled' && ['the automation was edited', 'cancelled by hand'].includes(m.skip_reason)
+        && !!m.a_active && booking.status === 'confirmed' && !(['booked', 'before'].includes(m.a_trigger) && start <= now);
+      notSent.push(item);
+    }
+  }
+
+  // ---- built-in emails, from the email log
+  let emails = db.all("SELECT id, to_addr, subject, status, error, kind, created_at FROM email_log WHERE booking_id = ? AND COALESCE(kind, '') != 'automation' ORDER BY id", booking.id);
+  if (!emails.length && booking.email) {
+    // Bookings made before messages carried their booking. The confirmation is safe to recognise
+    // (same address, moments after it was booked); later notices only when this customer has just
+    // the one booking, so one booking never shows another's emails.
+    const only = db.get('SELECT COUNT(*) c FROM bookings WHERE business_id = ? AND lower(email) = lower(?)', booking.business_id, booking.email).c === 1;
+    emails = db.all(`SELECT id, to_addr, subject, status, error, created_at,
+        CASE WHEN subject LIKE 'Confirmed:%' THEN 'created' WHEN subject LIKE 'Rescheduled:%' THEN 'rescheduled' WHEN subject LIKE 'Cancelled:%' THEN 'cancelled'
+             WHEN subject LIKE 'Reminder:%' THEN 'reminder' ELSE 'reassigned' END kind
+      FROM email_log WHERE business_id = ? AND booking_id IS NULL AND lower(to_addr) = lower(?) AND created_at >= ?
+        AND ((subject LIKE 'Confirmed:%' AND created_at <= datetime(?, '+5 minute'))
+          OR (? = 1 AND (subject LIKE 'Rescheduled:%' OR subject LIKE 'Cancelled:%' OR subject LIKE 'Reminder:%' OR subject LIKE 'Update:%')))
+      ORDER BY id`, booking.business_id, booking.email, booking.created_at, booking.created_at, only ? 1 : 0);
+  }
+  for (const e of emails) {
+    const item = { id: `e${e.id}`, source: 'built_in', audience: audienceOf(e.kind), channel: 'email', to: e.to_addr, name: BUILT_IN[e.kind] || 'Email', at: iso(e.created_at), preview: e.subject };
+    if (e.status === 'failed' || e.status === 'held') { item.status = 'failed'; item.reason = e.error || 'the email provider rejected it'; notSent.push(item); }
+    else sent.push(item);
+  }
+
+  // ---- the after-call question to the host
+  const checks = db.all("SELECT id, to_addr, body, status, error, error_code, created_at FROM sms_log WHERE booking_id = ? AND kind = 'host_check' ORDER BY id", booking.id);
+  const answer = booking.host_check_answer ? `The host answered: ${OUTCOME_LABEL[booking.host_check_answer] || booking.host_check_answer}` : 'No answer from the host yet';
+  for (const c of checks) {
+    const item = { id: `t${c.id}`, source: 'built_in', audience: 'host', channel: 'sms', to: c.to_addr, name: 'Host check: did the call happen?', at: iso(c.created_at), preview: c.body };
+    if (c.status === 'failed') { item.status = 'failed'; item.reason = c.error || 'it could not be sent'; notSent.push(item); }
+    else { item.delivery = deliveryOf(c); item.note = answer; sent.push(item); }
+  }
+  if (!checks.length && booking.host_check_sent_at) {
+    sent.push({ id: 'host-check', source: 'built_in', audience: 'host', channel: 'sms', to: booking.host_check_to, name: 'Host check: did the call happen?', at: iso(booking.host_check_sent_at), note: answer });
+  }
+
+  // ---- built-in messages still to come
+  const live = booking.status === 'confirmed';
+  if (live && !booking.reminder_sent_at && start - 24 * 3600000 > now) {
+    const own = db.get("SELECT 1 x FROM message_automations WHERE business_id = ? AND active = 1 AND trigger = 'before' LIMIT 1", booking.business_id);
+    const at = iso(start - 24 * 3600000);
+    if (!own && isEmail(booking.email)) upcoming.push({ id: 'reminder', source: 'built_in', audience: 'customer', channel: 'email', to: booking.email, name: BUILT_IN.reminder, at, timing: '1 day before the appointment' });
+    const guests = db.json(booking.guests, []);
+    if (guests.length) upcoming.push({ id: 'guest-reminder', source: 'built_in', audience: 'guest', channel: 'email', to: guests.join(', '), name: BUILT_IN['guest:reminder'], at, timing: '1 day before the appointment' });
+  }
+  const check = (business.settings || {}).host_check || {};
+  if (live && check.enabled && !booking.outcome && !booking.host_check_sent_at && end > now && host && !host.is_resource && B.canText(business) && sms.configured(business.id)) {
+    const to = sms.normalizeNumber(host.phone);
+    if (to && !isOptedOut(business.id, to)) {
+      upcoming.push({ id: 'host-check', source: 'built_in', audience: 'host', channel: 'sms', to, name: 'Host check: did the call happen?',
+        at: iso(holdForQuietHours(end + int(check.after_min, 10, 0, 720) * 60000, business.timezone)), timing: 'after the call ends' });
+    }
+  }
+
+  // ---- follow-ups that start once the call is marked (nothing is queued for these until then)
+  const onOutcome = [];
+  if (live && !booking.outcome) {
+    const autos = db.all("SELECT * FROM message_automations WHERE business_id = ? AND active = 1 AND trigger IN ('no_show', 'not_booked', 'won') ORDER BY trigger, offset_min, sort, id", booking.business_id).map(hydrateAutomation);
+    for (const a of autos) {
+      let fits = false; try { fits = matches(a, context()); } catch { /* skip */ }
+      if (fits) onOutcome.push({ id: a.id, name: a.name, channel: a.channel, when: TRIGGERS[a.trigger], timing: describeTiming(a) });
+    }
+  }
+
+  const byTime = (x, y) => (Date.parse(x.at) || 0) - (Date.parse(y.at) || 0);
+  const phone = sms.normalizeNumber(booking.phone);
+  return {
+    booking: {
+      id: booking.id, name: booking.name, email: booking.email, phone: booking.phone, status: booking.status, outcome: booking.outcome || null,
+      start_utc: booking.start_utc, event_name: et ? et.name : null, host: host ? host.name : null, lead_id: booking.lead_id || null,
+      opted_out: !!phone && isOptedOut(booking.business_id, phone),
+    },
+    upcoming: upcoming.sort(byTime), sent: sent.sort(byTime), not_sent: notSent.sort(byTime), on_outcome: onOutcome,
+  };
+}
+
 // ---------------------------------------------------------------- admin listing
 
 function listAutomations(businessId) {
@@ -1125,13 +1288,13 @@ function listQueue(businessId, { status, limit = 100 } = {}) {
   const where = ['m.business_id = ?'];
   const args = [businessId];
   if (status) { where.push('m.status = ?'); args.push(status); }
-  const rows = db.all(`SELECT m.*, a.name automation_name, b.name customer, b.token booking_token, b.start_utc
+  const rows = db.all(`SELECT m.*, COALESCE(a.name, m.automation_name) shown_name, b.name customer, b.token booking_token, b.start_utc
     FROM scheduled_messages m
     LEFT JOIN message_automations a ON a.id = m.automation_id
     LEFT JOIN bookings b ON b.id = m.booking_id
     WHERE ${where.join(' AND ')} ORDER BY m.send_after DESC LIMIT ?`, ...args, int(limit, 100, 1, 500));
   return rows.map((r) => ({
-    id: r.id, automation: r.automation_name, channel: r.channel, to: r.to_addr, status: r.status,
+    id: r.id, automation: r.shown_name, channel: r.channel, to: r.to_addr, status: r.status,
     due: r.due_at, sent_at: r.sent_at, attempts: r.attempts, error: r.last_error, skip_reason: r.skip_reason,
     customer: r.customer, booking_token: r.booking_token, appointment: r.start_utc, subject: r.subject,
   }));
@@ -1154,5 +1317,5 @@ module.exports = {
   recordSmsStatus, reconcileSmsStatuses, smsHealth, logSmsHealth, smsText,
   twilioSummary, sharedTwilioAccounts, claimSharedTwilio, noteTwilioAccountNames,
   preview, sampleContext, sendTest, describeTiming, handleInboundSms,
-  listAutomations, listQueue, summary, attachmentOf, attachmentName, textFor, ATTACH_ON, ATTACHMENT_RE,
+  listAutomations, listQueue, timelineFor, summary, attachmentOf, attachmentName, textFor, ATTACH_ON, ATTACHMENT_RE,
 };
