@@ -496,6 +496,10 @@ async function sendOne(msg) {
     db.run("UPDATE scheduled_messages SET status = 'skipped', skip_reason = ? WHERE id = ?", 'the automation or booking was deleted', msg.id);
     return 'skipped';
   }
+  if (booking.status === 'deleted') {
+    db.run("UPDATE scheduled_messages SET status = 'skipped', skip_reason = ? WHERE id = ?", 'the booking was deleted', msg.id);
+    return 'skipped';
+  }
   if (booking.outcome === 'invalid') {
     db.run("UPDATE scheduled_messages SET status = 'skipped', skip_reason = ? WHERE id = ?", 'marked not a valid call', msg.id);
     return 'skipped';
@@ -799,7 +803,7 @@ function smsHealth() {
       text_skips_14d: by("SELECT skip_reason k, COUNT(*) c FROM scheduled_messages WHERE business_id = ? AND channel = 'sms' AND status IN ('skipped', 'cancelled') AND created_at >= datetime('now', '-14 day') GROUP BY 1", b.id),
       opt_outs: db.get('SELECT COUNT(*) c FROM sms_optouts WHERE business_id = ?', b.id).c,
       host_check_on: !!(((B.byId(b.id) || {}).settings || {}).host_check || {}).enabled,
-      outcomes_14d: by("SELECT COALESCE(outcome, 'unmarked') k, COUNT(*) c FROM bookings WHERE business_id = ? AND status != 'cancelled' AND end_utc < ? AND end_utc >= ? GROUP BY 1", b.id, new Date().toISOString(), new Date(Date.now() - 14 * 86400000).toISOString()),
+      outcomes_14d: by("SELECT COALESCE(outcome, 'unmarked') k, COUNT(*) c FROM bookings WHERE business_id = ? AND status NOT IN ('cancelled','deleted') AND end_utc < ? AND end_utc >= ? GROUP BY 1", b.id, new Date().toISOString(), new Date(Date.now() - 14 * 86400000).toISOString()),
     };
   });
 }

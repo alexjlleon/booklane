@@ -292,7 +292,7 @@
     head: () => '<th style="width:34px"><input type="checkbox" data-pick-all aria-label="Select all"></th>',
     cell: (id) => `<td style="width:34px" data-pick-cell><input type="checkbox" data-pick="${id}" aria-label="Select"></td>`,
     bar: (what) => `<button type="button" class="btn btn-danger btn-sm" data-pick-delete hidden>Delete selected</button><span hidden data-pick-what>${what}</span>`,
-    mount(root, path, warn) {
+    mount(root, path, warn, soft) {
       const btn = $('[data-pick-delete]', root);
       if (!btn) return;
       const chosen = () => [...root.querySelectorAll('[data-pick]:checked')].map((c) => Number(c.dataset.pick));
@@ -304,7 +304,7 @@
       btn.addEventListener('click', async () => {
         const ids = chosen();
         const what = $('[data-pick-what]', root).textContent;
-        if (!ids.length || !confirm(`Delete ${ids.length} ${what}${ids.length === 1 ? '' : 's'} for good? ${warn}`)) return;
+        if (!ids.length || !confirm(`Delete ${ids.length} ${what}${ids.length === 1 ? '' : 's'}${soft ? '' : ' for good'}? ${warn}`)) return;
         btn.disabled = true;
         try { const r = await A.guard(() => api('POST', path, { ids })); A.toast(`Deleted ${r.deleted} ${what}${r.deleted === 1 ? '' : 's'}`); A.render(); } catch { btn.disabled = false; }
       });
@@ -421,11 +421,13 @@
       const action = (b) => {
         if (scope === 'upcoming' && b.status === 'confirmed') return `<button class="btn btn-ghost btn-sm" data-resched="${b.id}">Reschedule</button> <button class="btn btn-ghost btn-sm" data-handoff="${b.id}">Pass on</button> <button class="btn btn-ghost btn-sm" data-cancel="${b.id}">Cancel</button>`;
         if (scope === 'past' && (b.status === 'confirmed' || b.status === 'no_show')) return A.bookingActions.outcomeControl(b);
+        // Cancelled and deleted calls can go back on the calendar at a new day and time.
+        if (b.status === 'cancelled' || b.status === 'deleted') return `${A.pill(b.status)} <button class="btn btn-ghost btn-sm" data-restore="${b.id}" title="Put this back on the calendar at a new day and time">Bring back</button>`;
         return A.pill(b.status);
       };
       const msgs = (b) => ` <button class="btn btn-ghost btn-sm" data-msgs="${b.id}" title="What was sent and what is scheduled for this booking">Messages</button>`;
       return `<div class="topbar"><div><h1>Bookings</h1><div class="sub">Calls booked through your pages. Click a booking to see its emails and texts: sent, scheduled and skipped.</div></div>
-        <div class="tools">${isAdminRole && rows.length ? pick.bar('booking') : ''}<div class="seg">${['upcoming', 'past', 'cancelled'].map((s) => `<button data-scope="${s}" class="${s === scope ? 'on' : ''}">${A.label(s)}</button>`).join('')}</div>
+        <div class="tools">${isAdminRole && rows.length ? pick.bar('booking') : ''}<div class="seg">${['upcoming', 'past', 'cancelled', 'deleted'].map((s) => `<button data-scope="${s}" class="${s === scope ? 'on' : ''}">${A.label(s)}</button>`).join('')}</div>
         ${people.length ? `<select class="select" data-who style="width:auto"><option value="">Everyone</option><option value="mine" ${who === 'mine' ? 'selected' : ''}>Only mine</option>${people.map((m) => `<option value="${m.id}" ${String(who) === String(m.id) ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}</select>`
     : `<label class="toggle small"><input type="checkbox" data-mine ${q.mine ? 'checked' : ''}><span class="sw"></span><span>Only mine</span></label>`}</div></div>
         <div class="panel">${rows.length ? `<div class="table-wrap"><table class="t">${isAdminRole ? `<thead><tr>${pick.head()}<th colspan="5" class="small muted" style="font-weight:normal">Select all on this tab</th></tr></thead>` : ''}<tbody>${rows.map((b) => {
@@ -434,9 +436,9 @@
           return `${head}<tr class="click" data-open-booking="${b.id}">${isAdminRole ? pick.cell(b.id) : ''}<td style="width:120px"><b>${esc(A.dt(b.start_utc, { month: undefined, day: undefined }))}</b></td>
             <td><span class="pill" style="background:${esc(b.color || '#eee')}22;color:${esc(b.color || '#444')}">${esc(b.event_name || 'Call')}</span><div class="small muted" style="margin-top:4px">with ${b.host_user_id && isAdminRole ? `<a href="#/team-stats/${b.host_user_id}">${esc(b.host || '-')}</a>` : esc(b.host || '-')}${b.synced ? ' · on calendar' : ''}</div></td>
             <td><b>${b.lead_id ? `<a href="#/leads/${b.lead_id}">${esc(b.name || b.email)}</a>` : esc(b.name || b.email)}</b><div class="small muted">${esc([b.email, b.phone].filter(Boolean).join(' · '))}</div>${(b.guests || []).length ? `<div class="small muted">Guests: ${esc(b.guests.join(', '))}</div>` : ''}${(b.always_invited || []).length ? `<div class="small muted">Also invited: ${esc(b.always_invited.map((p) => p.name || p.email).join(', '))}</div>` : ''}</td>
-            <td class="small">${esc(b.location || '')}${b.cancel_reason ? `<div class="muted">Reason: ${esc(b.cancel_reason)}</div>` : ''}</td>
+            <td class="small">${esc(b.location || '')}${b.cancel_reason ? `<div class="muted">Reason: ${esc(b.cancel_reason)}</div>` : ''}${b.status === 'deleted' && b.deleted_at ? `<div class="muted">Deleted ${esc(A.dt(b.deleted_at))}${b.deleted_from && b.deleted_from !== 'confirmed' ? `, was ${esc(A.label(b.deleted_from).toLowerCase())}` : ''}</div>` : ''}</td>
             <td class="num" style="white-space:nowrap">${action(b)}${msgs(b)}</td></tr>`;
-        }).join('')}</tbody></table></div>` : `<div class="empty-state"><h3>No ${scope} bookings</h3><p>${scope === 'upcoming' ? 'Share your booking page to fill your calendar.' : ''}</p></div>`}</div>`;
+        }).join('')}</tbody></table></div>` : `<div class="empty-state"><h3>No ${scope} bookings</h3><p>${scope === 'upcoming' ? 'Share your booking page to fill your calendar.' : scope === 'deleted' ? 'Bookings you delete wait here, so you can bring one back at a new day and time.' : ''}</p></div>`}</div>`;
     },
     mount(root, p, q) {
       const filter = () => (q.mine ? '&mine=1' : q.host ? `&host=${q.host}` : '');
@@ -445,7 +447,8 @@
         A.bookingActions.handle(e, () => A.render());
       });
       root.addEventListener('change', (e) => { A.bookingActions.handleChange(e, () => A.render()); });
-      pick.mount(root, '/bookings/delete', 'The customer is not told. Any still on a calendar are taken off it.');
+      if ((q.scope || 'upcoming') === 'deleted') pick.mount(root, '/bookings/delete', 'They are removed completely and cannot be brought back.');
+      else pick.mount(root, '/bookings/delete', 'The customer is not told. Any still on a calendar are taken off it. You can bring them back from the Deleted tab.', true);
       root.addEventListener('change', (e) => {
         const scope = q.scope || 'upcoming';
         if (e.target.matches('[data-mine]')) A.go(`#/bookings?scope=${scope}${e.target.checked ? '&mine=1' : ''}`);

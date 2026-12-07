@@ -48,7 +48,7 @@ table.t { width: 100%; border-collapse: collapse; font-size: 14px; }
 .pill.quoted, .pill.submitted { background: #ecebff; color: #4633c9; }
 .pill.contract_requested, .pill.contract_sent { background: #fde9f1; color: #a2295a; }
 .pill.callback_requested, .pill.contacted { background: #e7f2fb; color: #1d5f8f; }
-.pill.lost, .pill.declined, .pill.cancelled, .pill.failed { background: #f3f1f1; color: #8a7f7f; }
+.pill.lost, .pill.declined, .pill.cancelled, .pill.deleted, .pill.failed { background: #f3f1f1; color: #8a7f7f; }
 .progress-mini { display: inline-flex; gap: 3px; vertical-align: middle; }
 .progress-mini i { width: 14px; height: 6px; border-radius: 3px; background: var(--line-2); }
 .progress-mini i.on { background: var(--brand); }

@@ -324,7 +324,7 @@ module.exports = function publicRoutes(app) {
   });
 
   app.get('/booking/:token', (req, res) => {
-    const bk = db.get('SELECT * FROM bookings WHERE token = ?', req.params.token);
+    const bk = db.get("SELECT * FROM bookings WHERE token = ? AND status != 'deleted'", req.params.token);
     if (!bk) throw new HttpError(404, 'Booking not found');
     const { et, business, host } = BK.bookingView(bk);
     res.set('X-Robots-Tag', 'noindex');
@@ -351,7 +351,7 @@ module.exports = function publicRoutes(app) {
     let to = T.isDateStr(req.query.to) ? req.query.to : T.addDays(from, 30);
     if (to < from) to = from;
     if (Date.parse(to) - Date.parse(from) > 62 * 86400000) to = T.addDays(from, 62);
-    const exclude = req.query.reschedule ? db.get('SELECT id FROM bookings WHERE token = ?', req.query.reschedule)?.id : undefined;
+    const exclude = req.query.reschedule ? db.get("SELECT id FROM bookings WHERE token = ? AND status != 'deleted'", req.query.reschedule)?.id : undefined;
     const slots = await S.computeSlots(et, from, to, tz, { excludeBookingId: exclude });
     const days = {};
     for (const [d, list] of Object.entries(slots)) days[d] = list.map((s) => s.start);
@@ -407,7 +407,7 @@ module.exports = function publicRoutes(app) {
   });
 
   app.get('/api/public/bookings/:token/ics', (req, res) => {
-    const bk = db.get('SELECT * FROM bookings WHERE token = ?', req.params.token);
+    const bk = db.get("SELECT * FROM bookings WHERE token = ? AND status != 'deleted'", req.params.token);
     if (!bk) throw new HttpError(404, 'Not found');
     const { et, business, host } = BK.bookingView(bk);
     res.set('Content-Disposition', 'attachment; filename="booking.ics"');
@@ -419,21 +419,21 @@ module.exports = function publicRoutes(app) {
   // Every add can send email to a new address, so it shares the tight booking limit.
   app.post('/api/public/bookings/:token/guests', async (req) => {
     bookLimit(req);
-    const bk = db.get('SELECT * FROM bookings WHERE token = ?', req.params.token);
+    const bk = db.get("SELECT * FROM bookings WHERE token = ? AND status != 'deleted'", req.params.token);
     if (!bk) throw new HttpError(404, 'Not found');
     return { guests: BK.guestsOf(await BK.addGuests(bk, req.body?.emails)) };
   });
 
   app.post('/api/public/bookings/:token/guests/remove', async (req) => {
     bookLimit(req);
-    const bk = db.get('SELECT * FROM bookings WHERE token = ?', req.params.token);
+    const bk = db.get("SELECT * FROM bookings WHERE token = ? AND status != 'deleted'", req.params.token);
     if (!bk) throw new HttpError(404, 'Not found');
     return { guests: BK.guestsOf(await BK.removeGuest(bk, req.body?.email)) };
   });
 
   app.post('/api/public/bookings/:token/cancel', async (req) => {
     writeLimit(req);
-    const bk = db.get('SELECT * FROM bookings WHERE token = ?', req.params.token);
+    const bk = db.get("SELECT * FROM bookings WHERE token = ? AND status != 'deleted'", req.params.token);
     if (!bk) throw new HttpError(404, 'Not found');
     await BK.cancelBooking(bk, req.body?.reason, 'invitee');
     return { ok: true };
@@ -441,7 +441,7 @@ module.exports = function publicRoutes(app) {
 
   app.post('/api/public/bookings/:token/reschedule', async (req) => {
     bookLimit(req);
-    const bk = db.get('SELECT * FROM bookings WHERE token = ?', req.params.token);
+    const bk = db.get("SELECT * FROM bookings WHERE token = ? AND status != 'deleted'", req.params.token);
     if (!bk) throw new HttpError(404, 'Not found');
     const updated = await BK.rescheduleBooking(bk, req.body?.start, req.body?.timezone);
     return { ok: true, start: updated.start_utc };

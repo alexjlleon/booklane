@@ -102,7 +102,7 @@ const heldByTeam = (all, team) => { const ids = new Set(team.map((u) => u.id)); 
 
 function bookingsIn(businessId, range, userId) {
   return db.all(`SELECT b.*, e.name event_name, e.color FROM bookings b LEFT JOIN event_types e ON e.id = b.event_type_id
-    WHERE b.business_id = ? AND b.start_utc >= ? AND b.start_utc < ?${userId ? ' AND b.host_user_id = ?' : ''}`,
+    WHERE b.business_id = ? AND b.status != 'deleted' AND b.start_utc >= ? AND b.start_utc < ?${userId ? ' AND b.host_user_id = ?' : ''}`,
   businessId, range.fromIso, range.toIso, ...(userId ? [userId] : []));
 }
 
