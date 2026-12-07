@@ -320,6 +320,9 @@ for (const sql of [
   // A person's level for sales routing: 'senior', 'junior' or 'staff' (NULL reads as staff).
   // Per business, because the same person can be senior at one company and staff at another.
   'ALTER TABLE memberships ADD COLUMN level TEXT',
+  // A booking page that belongs to one person: a senior member of staff made it for themselves, to
+  // hand out their own link. NULL is a company page, which only admins create and edit.
+  'ALTER TABLE event_types ADD COLUMN owner_user_id INTEGER',
   // A booking type whose pages hand each call to a level by how many services the customer picked:
   // three or more to senior staff, two to junior staff, one to staff.
   'ALTER TABLE booking_types ADD COLUMN match_by_services INTEGER NOT NULL DEFAULT 0',

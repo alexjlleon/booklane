@@ -18,18 +18,18 @@
       // A session is booked on a market calendar and has no "Pick a time" step of its own, so the
       // rules on this screen can never save it. It belongs to Sessions & markets.
       const pages = d.event_types.filter((e) => (e.kind || 'call') !== 'session');
-      return `<div class="topbar"><div><h1>Booking pages</h1><div class="sub">Each call type gets its own link, steps and scheduling rules.</div></div>
-        <div class="tools">${isAdmin() ? '<a class="btn btn-primary" href="#/event-types/new">+ New call type</a>' : ''}</div></div>
+      return `<div class="topbar"><div><h1>Booking pages</h1><div class="sub">Each call type gets its own link, steps and scheduling rules.${d.can_create && d.personal_only ? ' As senior staff you can make pages of your own: your link, your calendar, to hand out to customers.' : ''}</div></div>
+        <div class="tools">${d.can_create ? `<a class="btn btn-primary" href="#/event-types/new">${d.personal_only ? '+ New page of my own' : '+ New call type'}</a>` : ''}</div></div>
         ${pages.length ? `<div class="card-list">${pages.map((et) => `<div class="et-card"><div class="top" style="background:${esc(et.color)}"></div><div class="body">
           <div class="row between"><h3>${esc(et.name)}</h3>${et.active ? '' : '<span class="pill">Off</span>'}</div>
           <div class="small muted" style="margin:4px 0 10px">${et.duration_min} min · ${esc(d.location_types[et.location_type])} · ${et.steps.length} steps</div>
           <div class="small" style="margin:-6px 0 10px">${[(d.booking_types || []).find((t) => t.id === et.booking_type_id), (d.teams || []).find((t) => t.id === et.team_id)]
-    .filter(Boolean).map((t) => `<span class="pill">${esc(t.name)}</span>`).join(' ') || '<span class="pill partial">Not filed</span>'}</div>
+    .filter(Boolean).map((t) => `<span class="pill">${esc(t.name)}</span>`).join(' ') || (et.owner_user_id ? '' : '<span class="pill partial">Not filed</span>')}${et.owner_user_id ? ` <span class="pill booked" title="Made by this person for themselves. Not shown on the company's list of pages; customers reach it by its link.">${et.owner_user_id === A.me.user.id ? 'Your own page' : `${esc(((d.members.find((m) => m.id === et.owner_user_id) || {}).name || 'Someone').split(' ')[0])}'s own page`}</span>` : ''}</div>
           <div class="small">${esc(et.hosts.map((h) => (d.members.find((m) => m.id === h) || {}).name).filter(Boolean).join(', '))}${et.hosts.length > 1 ? ` · ${et.assignment === 'round_robin' ? 'round robin' : 'first available'}` : ''}</div>
           <div class="small muted" style="margin-top:6px">${et.bookings_30d} booked in 30 days</div></div>
           <div class="foot"><div class="row" style="gap:2px"><button class="btn btn-link btn-sm" data-copy="${esc(pageUrl(et.slug))}">Copy link</button><button class="btn btn-link btn-sm" data-embed-et="${et.id}">Embed</button></div>
-          <div class="row" style="gap:4px"><a class="btn btn-ghost btn-sm" href="/b/${esc(slug)}/${esc(et.slug)}" target="_blank">Preview</a>${isAdmin() ? `<a class="btn btn-ghost btn-sm" href="#/event-types/${et.id}">Edit</a>` : ''}</div></div></div>`).join('')}</div>`
-        : '<div class="panel"><div class="empty-state"><h3>No call types yet</h3><a class="btn btn-primary" href="#/event-types/new">Create one</a></div></div>'}`;
+          <div class="row" style="gap:4px"><a class="btn btn-ghost btn-sm" href="/b/${esc(slug)}/${esc(et.slug)}" target="_blank">Preview</a>${et.can_edit ? `<a class="btn btn-ghost btn-sm" href="#/event-types/${et.id}">Edit</a>` : ''}</div></div></div>`).join('')}</div>`
+        : `<div class="panel"><div class="empty-state"><h3>No call types yet</h3>${d.can_create ? '<a class="btn btn-primary" href="#/event-types/new">Create one</a>' : ''}</div></div>`}`;
     },
     mount(root) {
       root.addEventListener('click', (e) => {
@@ -65,7 +65,17 @@
         }
         throw new Error('Call type not found');
       }
+      // Senior staff edit only the pages they made; everyone else below admin edits none. The server
+      // refuses the save either way, so say it here instead of after they have filled the form in.
+      if (isNew ? !d.can_create : !src.can_edit) {
+        return `<div class="topbar"><div><a href="#/event-types" class="small">← Booking pages</a><h1 style="margin-top:6px">${isNew ? 'New call type' : esc(src.name)}</h1></div></div>
+          <div class="panel"><div class="warn-box"><b>${isNew ? 'Only senior staff and admins can create booking pages.' : d.can_create ? 'This page is not one of yours.' : 'Only admins can change this page.'}</b>
+            <p style="margin:8px 0 0">${isNew ? 'An admin sets who is senior staff on People.' : d.can_create ? 'You can change the pages you created. An admin looks after the rest.' : 'You can still copy its link from Booking pages.'}</p></div></div>`;
+      }
       const et = (A.editing = JSON.parse(JSON.stringify(src)));
+      // A page someone made for themselves: they are its one host.
+      const personal = !!d.personal_only;
+      const ownerName = et.owner_user_id ? (d.members.find((m) => m.id === et.owner_user_id) || {}).name : '';
       const salesType = (d.booking_types || []).find((t) => t.id === et.booking_type_id && t.match_by_services);
       return `<div class="topbar"><div><a href="#/event-types" class="small">← Booking pages</a><h1 style="margin-top:6px">${isNew ? 'New call type' : esc(et.name)}</h1></div>
         <div class="tools">${!isNew ? '<button class="btn btn-danger btn-sm" data-del>Delete</button>' : ''}<button class="btn btn-primary" data-save>Save</button></div></div>
@@ -101,13 +111,13 @@
             <div class="grid-2">${A.field('Start times every (min)', A.select('slot_interval_min', et.slot_interval_min, { 10: '10', 15: '15', 20: '20', 30: '30', 45: '45', 60: '60' }))}${A.field('Max per day (0 = no limit)', A.input('daily_limit', et.daily_limit, 'type="number" min="0" data-type="number"'))}</div>
             <div class="grid-2">${A.field('Buffer before (min)', A.input('buffer_before', et.buffer_before, 'type="number" min="0" data-type="number"'))}${A.field('Buffer after (min)', A.input('buffer_after', et.buffer_after, 'type="number" min="0" data-type="number"'))}</div>
           </div>
-          <div class="panel" id="hosts"><h2>Who takes these calls</h2><p class="desc">Times show when any selected person is free.</p>
+          ${personal ? `<div class="panel" id="hosts"><h2>Who takes these calls</h2><p class="desc" style="margin:0">You do. This is your own page: times show when you are free, by your hours on <a href="#/availability">Availability</a> and your connected calendar. It is not listed on the company's page; customers reach it by the link you give them.</p></div>` : `<div class="panel" id="hosts"><h2>Who takes these calls</h2><p class="desc">Times show when any selected person is free.${et.owner_user_id ? ` This is ${esc(ownerName || 'a team member')}'s own page, so it is not shown on the company's list of pages.` : ''}</p>
             <div class="stack" style="gap:8px">${d.members.map((m) => { const pr = (et.host_priorities || {})[m.id] || 'medium'; return `<div class="row between" style="gap:10px;align-items:center"><label class="check" style="font-size:14px;flex:1;min-width:0"><input type="checkbox" data-host="${m.id}" ${et.hosts.includes(m.id) ? 'checked' : ''}><span><b>${esc(m.name)}</b> <span class="muted">${esc(m.email)}</span>${salesType ? ` <span class="pill">${esc({ senior: 'Senior staff', junior: 'Junior staff' }[m.level] || 'Staff')}</span>` : ''}</span></label>
               <select class="select" data-priority="${m.id}" style="width:auto;padding:4px 8px;font-size:13px" aria-label="Priority for ${esc(m.name)}" title="Round robin priority">${['high', 'medium', 'low'].map((v) => `<option value="${v}" ${pr === v ? 'selected' : ''}>${v[0].toUpperCase() + v.slice(1)}</option>`).join('')}</select></div>`; }).join('')}</div>
             <div style="margin-top:14px">${A.field('When more than one person is free', A.select('assignment', et.assignment, { round_robin: 'Round robin (spread calls evenly)', single: 'Always first person listed' }))}</div>
             ${salesType ? `<p class="help" style="margin:6px 0 0"><b>${esc(salesType.name)}</b> matches people by services picked: 3 or more go to Senior staff, 2 to Junior staff, 1 to Staff, stepping down a level when nobody is free. Priority below then decides within a level. Change levels on <a href="#/team">People</a>.</p>` : ''}
             <p class="help" data-priority-help style="margin:6px 0 0">Priority: when several people are free at a time, the call goes to the highest priority among them, spread evenly within that level. Lower priorities get calls when nobody above them is free.</p>
-          </div>
+          </div>`}
           <div class="panel" id="filing"><h2>Filing</h2><p class="desc">The type is the heading this page sits under on your booking page. The team is shown on its card.</p>
             ${A.field('Booking type', A.select('booking_type_id', et.booking_type_id || '', Object.assign({ '': 'No type (shown at the bottom)' }, Object.fromEntries((d.booking_types || []).map((t) => [t.id, t.name])))))}
             ${A.field('Team', A.select('team_id', et.team_id || '', Object.assign({ '': 'No team' }, Object.fromEntries((d.teams || []).map((t) => [t.id, t.name])))))}
@@ -175,7 +185,8 @@
       const stepsEl = $('#steps', root);
       // Pages an option can send someone to: every other ordinary booking page, live or not, so a page
       // can be wired up before it is switched on. The public side only routes to live ones.
-      const routePages = (data.event_types || []).filter((x) => (x.kind || 'call') !== 'session' && String(x.id) !== String(p.id));
+      // Someone's own page keeps its bookings on their own calendar, so it offers nowhere to send them.
+      const routePages = data.personal_only ? [] : (data.event_types || []).filter((x) => (x.kind || 'call') !== 'session' && String(x.id) !== String(p.id));
       const routeRows = (q) => {
         const opts = q.options || [];
         if (!['choice', 'multi', 'select'].includes(q.type) || !opts.length || !routePages.length) return '';
