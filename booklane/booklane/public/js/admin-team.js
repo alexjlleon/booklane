@@ -176,12 +176,13 @@
     const addDays = (d, n) => { const x = new Date(`${d}T12:00:00Z`); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().slice(0, 10); };
 
     A.drawer(`<div class="drawer-head"><div><div class="small muted">Reschedule</div><h2>Pick a new time</h2></div><button class="icon-x" data-close-drawer aria-label="Close">&times;</button></div>
-      <div class="panel stack"><div class="row between"><button type="button" class="btn btn-ghost btn-sm" data-prev>← Earlier</button><b class="small" data-label></b><button type="button" class="btn btn-ghost btn-sm" data-next>Later →</button></div>
-        <div data-slots><div class="empty-state"><span class="spinner"></span></div></div>
+      <div class="panel stack">
         <div class="resched-any"><b class="small">Any other time</b>
           <p class="small muted" style="margin:2px 0 8px">Pick a time customers are not offered: outside the page's hours, on a blocked day, or over something on the calendar. It stays with the same person.</p>
           <div class="row" style="gap:8px;flex-wrap:wrap"><input type="date" class="input" data-any-date min="${today}" aria-label="Date"><input type="time" class="input" data-any-time step="300" aria-label="Time"></div>
           <p class="small" data-any-note style="margin:8px 0 0" hidden></p></div>
+        <div class="row between"><button type="button" class="btn btn-ghost btn-sm" data-prev>← Earlier</button><b class="small" data-label></b><button type="button" class="btn btn-ghost btn-sm" data-next>Later →</button></div>
+        <div data-slots><div class="empty-state"><span class="spinner"></span></div></div>
         <div class="help">Times in ${esc(tz)}. The customer gets a rescheduled email and a new invite, and their reminders move with it.</div>
         <div class="row between"><button type="button" class="btn btn-ghost" data-close-drawer>Keep the current time</button><button type="button" class="btn btn-primary" data-confirm disabled>Move the call</button></div></div>`, (el) => {
       const slotsEl = $('[data-slots]', el);
@@ -238,6 +239,7 @@
               // Double-booking yourself is allowed here, but only on a second, deliberate press.
               overlapOk = true; anyNote.hidden = false; anyNote.textContent = `${err.message} Press the button again to move it there anyway.`;
               confirmBtn.textContent = 'Move it there anyway';
+              A.toast(`${err.message} Press again to move it there anyway.`, true);
             } else A.toast(err.message, true);
           }
           return;
