@@ -176,14 +176,34 @@
     const addDays = (d, n) => { const x = new Date(`${d}T12:00:00Z`); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().slice(0, 10); };
 
     A.drawer(`<div class="drawer-head"><div><div class="small muted">Reschedule</div><h2>Pick a new time</h2></div><button class="icon-x" data-close-drawer aria-label="Close">&times;</button></div>
-      <div class="panel stack"><div class="row between"><button type="button" class="btn btn-ghost btn-sm" data-prev>← Earlier</button><b class="small" data-label></b><button type="button" class="btn btn-ghost btn-sm" data-next>Later →</button></div>
+      <div class="panel stack">
+        <div class="resched-any"><b class="small">Any other time</b>
+          <p class="small muted" style="margin:2px 0 8px">Pick a time customers are not offered: outside the page's hours, on a blocked day, or over something on the calendar. It stays with the same person.</p>
+          <div class="row" style="gap:8px;flex-wrap:wrap"><input type="date" class="input" data-any-date min="${today}" aria-label="Date"><input type="time" class="input" data-any-time step="300" aria-label="Time"></div>
+          <p class="small" data-any-note style="margin:8px 0 0" hidden></p></div>
+        <div class="row between"><button type="button" class="btn btn-ghost btn-sm" data-prev>← Earlier</button><b class="small" data-label></b><button type="button" class="btn btn-ghost btn-sm" data-next>Later →</button></div>
         <div data-slots><div class="empty-state"><span class="spinner"></span></div></div>
         <div class="help">Times in ${esc(tz)}. The customer gets a rescheduled email and a new invite, and their reminders move with it.</div>
         <div class="row between"><button type="button" class="btn btn-ghost" data-close-drawer>Keep the current time</button><button type="button" class="btn btn-primary" data-confirm disabled>Move the call</button></div></div>`, (el) => {
       const slotsEl = $('[data-slots]', el);
       const confirmBtn = $('[data-confirm]', el);
+      const anyDate = $('[data-any-date]', el), anyTime = $('[data-any-time]', el), anyNote = $('[data-any-note]', el);
+      let custom = false, overlapOk = false;
+      const clearCustom = () => { custom = false; overlapOk = false; anyNote.hidden = true; };
+      // A typed date and time takes over from whichever open time was tapped.
+      function typed() {
+        overlapOk = false; anyNote.hidden = true;
+        custom = !!(anyDate.value && anyTime.value);
+        if (!custom) { if (!picked) { confirmBtn.disabled = true; confirmBtn.textContent = 'Move the call'; } return; }
+        picked = null;
+        $$('[data-slot]', el).forEach((x) => x.classList.remove('btn-primary'));
+        const [h, m] = anyTime.value.split(':').map(Number);
+        const label = `${A.dt(anyDate.value + 'T12:00:00Z', { weekday: 'short', hour: undefined, minute: undefined })}, ${h % 12 || 12}:${String(m).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`;
+        confirmBtn.disabled = false; confirmBtn.textContent = `Move to ${label}`;
+      }
+      anyDate.addEventListener('input', typed); anyTime.addEventListener('input', typed);
       async function load() {
-        picked = null; confirmBtn.disabled = true; confirmBtn.textContent = 'Move the call';
+        picked = null; clearCustom(); confirmBtn.disabled = true; confirmBtn.textContent = 'Move the call';
         $('[data-label]', el).textContent = `${A.dt(from + 'T12:00:00Z', { hour: undefined, minute: undefined })} onward`;
         $('[data-prev]', el).disabled = from <= today;
         slotsEl.innerHTML = '<div class="empty-state"><span class="spinner"></span></div>';
@@ -201,10 +221,27 @@
         if (e.target.closest('[data-next]')) { from = addDays(from, 14); return load(); }
         const s = e.target.closest('[data-slot]');
         if (s) {
-          picked = s.dataset.slot;
+          picked = s.dataset.slot; clearCustom(); anyDate.value = ''; anyTime.value = '';
           $$('[data-slot]', el).forEach((x) => x.classList.toggle('btn-primary', x === s));
           confirmBtn.disabled = false;
           confirmBtn.textContent = `Move to ${A.dt(picked, { weekday: 'short' })}`;
+          return;
+        }
+        if (e.target.closest('[data-confirm]') && custom) {
+          confirmBtn.disabled = true;
+          try {
+            await api('POST', `/bookings/${id}/reschedule`, { any_time: true, date: anyDate.value, time: anyTime.value, tz, overlap_ok: overlapOk });
+            A.toast('Call moved. The customer has been emailed.');
+            A.closeDrawer(); done();
+          } catch (err) {
+            confirmBtn.disabled = false;
+            if (err.status === 409 && err.details && err.details.overlap) {
+              // Double-booking yourself is allowed here, but only on a second, deliberate press.
+              overlapOk = true; anyNote.hidden = false; anyNote.textContent = `${err.message} Press the button again to move it there anyway.`;
+              confirmBtn.textContent = 'Move it there anyway';
+              A.toast(`${err.message} Press again to move it there anyway.`, true);
+            } else A.toast(err.message, true);
+          }
           return;
         }
         if (e.target.closest('[data-confirm]') && picked) {

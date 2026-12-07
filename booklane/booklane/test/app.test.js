@@ -2292,6 +2292,41 @@ test('an admin can move anyone\'s call to a real open time, and the reminders mo
   assert.equal(other.status, 200, JSON.stringify(other.data));
   const clash = await req('POST', `/api/admin/bookings/${bk.id}/reschedule`, { start: first, timezone: 'America/Chicago' }, { cookie: ownerCookie });
   assert.equal(clash.status, 409);
+
+  // "Any other time": the team can put a call where customers are never offered one. 3:15 in the
+  // morning is outside every page's hours, so it is not in the open times and the normal move refuses it.
+  const oddDay = T.addDays(from, 5);
+  const oddIso = new Date(T.zonedToUtc(oddDay, 3 * 60 + 15, 'America/Chicago')).toISOString();
+  assert.ok(!all.some((s) => s.start === oddIso), 'not a time the page offers');
+  assert.equal((await req('POST', `/api/admin/bookings/${bk.id}/reschedule`, { start: oddIso, timezone: 'America/Chicago' }, { cookie: ownerCookie })).status, 409);
+  const tzBefore = db.get('SELECT invitee_tz FROM bookings WHERE id = ?', bk.id).invitee_tz;
+  const odd = await req('POST', `/api/admin/bookings/${bk.id}/reschedule`, { any_time: true, date: oddDay, time: '03:15', tz: 'America/Chicago' }, { cookie: ownerCookie });
+  assert.equal(odd.status, 200, JSON.stringify(odd.data));
+  const oddRow = db.get('SELECT * FROM bookings WHERE id = ?', bk.id);
+  assert.equal(oddRow.start_utc, oddIso);
+  assert.equal(oddRow.host_user_id, pat, 'an any-time move stays with the same person');
+  assert.equal(oddRow.invitee_tz, tzBefore, "the customer's timezone is left alone");
+  assert.equal(oddRow.status, 'confirmed');
+
+  // On top of another of that person's calls it asks first, then allows it on the second press.
+  const otherRow = db.get('SELECT * FROM bookings WHERE id = ?', other.data.booking?.id || db.get("SELECT id FROM bookings WHERE email = 'other.one@example.com' ORDER BY id DESC").id);
+  assert.equal(otherRow.host_user_id, pat);
+  const z = T.utcToZoned(Date.parse(first), 'America/Chicago');
+  const hhmm = `${String(Math.floor(z.minutes / 60)).padStart(2, '0')}:${String(z.minutes % 60).padStart(2, '0')}`;
+  const warn = await req('POST', `/api/admin/bookings/${bk.id}/reschedule`, { any_time: true, date: z.date, time: hhmm, tz: 'America/Chicago' }, { cookie: ownerCookie });
+  assert.equal(warn.status, 409);
+  assert.equal(warn.data.details.overlap, true);
+  assert.match(warn.data.error, /Other One/);
+  assert.equal(db.get('SELECT start_utc FROM bookings WHERE id = ?', bk.id).start_utc, oddIso, 'nothing moved on the warning');
+  const forced = await req('POST', `/api/admin/bookings/${bk.id}/reschedule`, { any_time: true, date: z.date, time: hhmm, tz: 'America/Chicago', overlap_ok: true }, { cookie: ownerCookie });
+  assert.equal(forced.status, 200, JSON.stringify(forced.data));
+  assert.equal(db.get('SELECT start_utc FROM bookings WHERE id = ?', bk.id).start_utc, first);
+
+  // Still not the past, not nonsense, and customers cannot use it.
+  assert.equal((await req('POST', `/api/admin/bookings/${bk.id}/reschedule`, { any_time: true, date: '2020-01-01', time: '10:00', tz: 'America/Chicago' }, { cookie: ownerCookie })).status, 422);
+  assert.equal((await req('POST', `/api/admin/bookings/${bk.id}/reschedule`, { any_time: true, date: oddDay, time: '25:00' }, { cookie: ownerCookie })).status, 422);
+  const cust = await req('POST', `/api/public/bookings/${bk.token}/reschedule`, { any_time: true, start: oddIso, timezone: 'America/Chicago' });
+  assert.equal(cust.status, 409, 'the customer link only moves to open times');
 });
 
 test('a host can pass their own call to a free teammate on the same page, at the same time', async () => {

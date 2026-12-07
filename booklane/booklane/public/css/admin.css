@@ -172,6 +172,8 @@ table.t { width: 100%; border-collapse: collapse; font-size: 14px; }
 .util-bar span { display: block; height: 100%; border-radius: 99px; }
 .resched-day + .resched-day { margin-top: 12px; }
 .resched-times { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.resched-any { border-bottom: 1px solid var(--line, #e5e7eb); padding-bottom: 14px; }
+.resched-any .input { width: auto; min-width: 140px; flex: 1 1 140px; }
 
 /* ---------- Form builder: editor + live preview ---------- */
 .drawer.drawer-form { max-width: 1320px; padding: 0; overflow: hidden; }
