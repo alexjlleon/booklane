@@ -39,6 +39,11 @@ const emailLimit = rateLimit({ windowMs: 60 * 60000, max: 6 });
 const SECRET_MASK = '••••••••';
 const bid = (req) => req.membership.id;
 const isAdmin = (req) => ROLE_RANK[req.membership?.role] >= ROLE_RANK.admin;
+// Senior staff may keep booking pages of their own: a link to hand out, with only themselves on it.
+// Company pages, and everyone else's, stay with admins.
+const isSenior = (req) => !isAdmin(req) && req.membership?.level === 'senior';
+const canCreatePages = (req) => isAdmin(req) || isSenior(req);
+const canEditPage = (req, et) => isAdmin(req) || (isSenior(req) && !!et.owner_user_id && et.owner_user_id === req.user.id);
 
 function meResponse(req) {
   const cur = req.membership ? B.byId(req.membership.id) : null;
@@ -791,11 +796,19 @@ module.exports = function adminRoutes(app) {
     // Everything, sessions included: automations and messaging scope themselves to any event type
     // and need the whole list. Which of them the Booking pages screen will edit is its own call,
     // and each row carries its kind so it can make it.
-    return { event_types: db.all('SELECT * FROM event_types WHERE business_id = ? ORDER BY sort, id', bid(req)).map(etOut),
+    return { event_types: db.all('SELECT * FROM event_types WHERE business_id = ? ORDER BY sort, id', bid(req)).map((et) => ({ ...etOut(et), can_edit: canEditPage(req, et) })),
+      can_create: canCreatePages(req), personal_only: !isAdmin(req),
       members: members(bid(req)), teams: ORG.listTeams(bid(req)), booking_types: ORG.listTypes(bid(req)), location_types: LOCATION_TYPES, default_steps: DEFAULT_STEPS(), quick_date_steps: QUICK_DATE_STEPS() };
   });
   function saveEventType(req, existing) {
-    const b = req.body || {};
+    const b = { ...(req.body || {}) };
+    // Someone's own page: they are its one host, and it cannot hand bookings to another page's
+    // calendar. Whatever the form sent about either is dropped rather than refused.
+    const personal = !isAdmin(req);
+    if (personal) {
+      delete b.hosts; delete b.host_priorities; delete b.assignment;
+      if (Array.isArray(b.steps)) b.steps = b.steps.map((s) => (s && Array.isArray(s.questions) ? { ...s, questions: s.questions.map((q) => ({ ...q, routes: {} })) } : s));
+    }
     const businessId = bid(req);
     const slug = slugify(b.slug || b.name || existing?.slug);
     if (!slug) throw new HttpError(422, 'Give this event type a name', { name: 'Required' });
@@ -806,7 +819,7 @@ module.exports = function adminRoutes(app) {
       location_value: clampStr(b.location_value ?? existing?.location_value, 500), buffer_before: int(b.buffer_before ?? existing?.buffer_before, 0, 0, 240), buffer_after: int(b.buffer_after ?? existing?.buffer_after, 0, 0, 240),
       min_notice_min: int(b.min_notice_min ?? existing?.min_notice_min, 240, 0, 60 * 24 * 60), max_days_ahead: int(b.max_days_ahead ?? existing?.max_days_ahead, 60, 1, 730),
       slot_interval_min: int(b.slot_interval_min ?? existing?.slot_interval_min, 30, 5, 720), daily_limit: int(b.daily_limit ?? existing?.daily_limit, 0, 0, 100),
-      assignment: b.assignment === 'single' ? 'single' : 'round_robin', color: /^#[0-9a-f]{6}$/i.test(b.color || '') ? b.color : existing?.color || '#6d4aff',
+      assignment: personal ? existing?.assignment || 'single' : b.assignment === 'single' ? 'single' : 'round_robin', color: /^#[0-9a-f]{6}$/i.test(b.color || '') ? b.color : existing?.color || '#6d4aff',
       steps: JSON.stringify(b.steps ? sanitizeSteps(b.steps) : existing ? BK.hydrateEt({ ...existing }).steps : DEFAULT_STEPS()),
       // The ways a customer may choose to meet. An empty list is not a gap: it means this page
       // offers the single location_type above, which is how every page worked before.
@@ -817,6 +830,7 @@ module.exports = function adminRoutes(app) {
       team_id: b.team_id === undefined ? (existing ? existing.team_id : null) : ORG.teamIdFor(businessId, b.team_id),
       booking_type_id: b.booking_type_id === undefined ? (existing ? existing.booking_type_id : null) : ORG.typeIdFor(businessId, b.booking_type_id),
     };
+    if (personal && !existing) f.owner_user_id = req.user.id;
     // Page-level display choices live in settings. Only what this save sends is changed, so a
     // screen that does not know about a setting never resets it.
     if (b.show_progress !== undefined || b.allow_guests !== undefined || b.book_button !== undefined || b.noun !== undefined || b.guest_label !== undefined || b.style !== undefined || b.always_invite !== undefined) {
@@ -865,18 +879,26 @@ module.exports = function adminRoutes(app) {
     });
     return etOut(db.get('SELECT * FROM event_types WHERE id = ?', id));
   }
-  app.post('/api/admin/event-types', (req) => { requireRole('admin')(req); return saveEventType(req, null); });
+  app.post('/api/admin/event-types', (req) => {
+    requireRole('host')(req);
+    if (!canCreatePages(req)) throw new HttpError(403, 'Only senior staff and admins can create booking pages');
+    return saveEventType(req, null);
+  });
   app.patch('/api/admin/event-types/:id', (req) => {
-    requireRole('admin')(req);
+    requireRole('host')(req);
     const et = db.get('SELECT * FROM event_types WHERE id = ? AND business_id = ?', int(req.params.id), bid(req));
     if (!et) throw new HttpError(404, 'Not found');
+    if (!canEditPage(req, et)) throw new HttpError(403, isSenior(req) ? 'You can only change booking pages you created' : 'You do not have permission to do that');
     // Saying so beats letting the save fail on a rule that was never meant to apply to it.
     if (et.kind === 'session') throw new HttpError(409, `"${et.name}" is a session, so it is edited under Sessions & markets rather than here.`);
     return saveEventType(req, et);
   });
   app.delete('/api/admin/event-types/:id', (req) => {
-    requireRole('admin')(req);
-    const r = db.run('DELETE FROM event_types WHERE id = ? AND business_id = ?', int(req.params.id), bid(req));
+    requireRole('host')(req);
+    const et = db.get('SELECT * FROM event_types WHERE id = ? AND business_id = ?', int(req.params.id), bid(req));
+    if (!et) throw new HttpError(404, 'Not found');
+    if (!canEditPage(req, et)) throw new HttpError(403, isSenior(req) ? 'You can only delete booking pages you created' : 'You do not have permission to do that');
+    const r = db.run('DELETE FROM event_types WHERE id = ? AND business_id = ?', et.id, bid(req));
     if (!r.changes) throw new HttpError(404, 'Not found');
     return { ok: true };
   });
@@ -1901,6 +1923,8 @@ module.exports = function adminRoutes(app) {
     if (target.role === 'owner' && req.membership.role !== 'owner') throw new HttpError(403, 'Only owners can remove an owner');
     if (target.role === 'owner' && db.get("SELECT COUNT(*) c FROM memberships WHERE business_id = ? AND role = 'owner'", bid(req)).c <= 1) throw new HttpError(422, 'A business needs at least one owner');
     db.run('DELETE FROM event_type_hosts WHERE user_id = ? AND event_type_id IN (SELECT id FROM event_types WHERE business_id = ?)', uid, bid(req));
+    // Their own pages have nobody left to take the calls, so they stop taking bookings.
+    db.run('UPDATE event_types SET active = 0 WHERE business_id = ? AND owner_user_id = ?', bid(req), uid);
     db.run('DELETE FROM memberships WHERE user_id = ? AND business_id = ?', uid, bid(req));
     return { ok: true };
   });

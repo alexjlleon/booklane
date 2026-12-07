@@ -27,7 +27,7 @@ function loadSession(req) {
   if (!s || s.expires_at < Date.now()) return;
   const user = db.get('SELECT id, email, name, timezone, phone, is_super_admin, email_verified FROM users WHERE id = ?', s.user_id);
   if (!user) return;
-  let memberships = db.all("SELECT m.role, b.id, b.name, b.slug FROM memberships m JOIN businesses b ON b.id = m.business_id WHERE m.user_id = ? AND m.status = 'active' ORDER BY b.name", user.id);
+  let memberships = db.all("SELECT m.role, COALESCE(m.level, 'staff') level, b.id, b.name, b.slug FROM memberships m JOIN businesses b ON b.id = m.business_id WHERE m.user_id = ? AND m.status = 'active' ORDER BY b.name", user.id);
   if (s.impersonator_id) {
     // Acting as a teammate is limited to the one business it was started from, and only lasts while
     // the admin is still an admin there and the teammate is still on the team.

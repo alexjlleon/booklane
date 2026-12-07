@@ -352,7 +352,7 @@ const TEMPLATES = {
   },
 };
 
-const firstEventType = (b) => db.get("SELECT * FROM event_types WHERE business_id = ? AND active = 1 AND kind = 'call' ORDER BY sort, id LIMIT 1", b.id)
+const firstEventType = (b) => db.get("SELECT * FROM event_types WHERE business_id = ? AND active = 1 AND kind = 'call' AND owner_user_id IS NULL ORDER BY sort, id LIMIT 1", b.id)
   || db.get('SELECT * FROM event_types WHERE business_id = ? AND active = 1 ORDER BY sort, id LIMIT 1', b.id);
 const eventTypeBySlug = (b, slug) => db.get('SELECT * FROM event_types WHERE business_id = ? AND slug = ? AND active = 1', b.id, slug);
 function marketNames(b) {

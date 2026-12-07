@@ -252,7 +252,7 @@
     title: 'People',
     async render() {
       const rows = await api('GET', '/team');
-      return `<div class="topbar"><div><h1>People</h1><div class="sub">Who can take calls or manage this business. Group them into teams on <a href="#/org">Teams &amp; types</a>. Level decides who gets sales calls: 3 or more services go to Senior staff, 2 to Junior staff, 1 to Staff, stepping down a level when nobody is free.</div></div></div>
+      return `<div class="topbar"><div><h1>People</h1><div class="sub">Who can take calls or manage this business. Group them into teams on <a href="#/org">Teams &amp; types</a>. Level decides who gets sales calls: 3 or more services go to Senior staff, 2 to Junior staff, 1 to Staff, stepping down a level when nobody is free. Senior staff can also create booking pages of their own, with their own link to hand out.</div></div></div>
         <div class="stack"><div class="panel" style="padding-bottom:6px"><div class="table-wrap"><table class="t"><thead><tr><th>Person</th><th>Role</th><th>Level</th><th>Teams</th><th>Setup</th><th></th></tr></thead><tbody>
           ${rows.map((m) => `<tr><td><b>${esc(m.name)}</b>${m.id === A.me.user.id ? ' <span class="small muted">(you)</span>' : ''}${m.status === 'invited' ? ' <span class="pill partial">Invite pending</span>' : ''}<div class="small muted">${esc(m.email)}</div>
               ${isAdmin() ? `<input class="input btn-sm" style="margin-top:4px;max-width:190px" type="tel" data-phone="${m.id}" value="${esc(m.phone || '')}" placeholder="Mobile number" title="For the after-call text asking how the call went">` : (m.phone ? `<div class="small muted">${esc(m.phone)}</div>` : '')}</td>

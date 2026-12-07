@@ -98,7 +98,9 @@ function stepsWithRoutes(b, et) {
   }) : step));
 }
 
-const activeEventTypes = (b) => db.all('SELECT * FROM event_types WHERE business_id = ? AND active = 1 ORDER BY sort, id', b.id).map(BK.hydrateEt);
+// Company pages only. Someone's own page (owner_user_id) is reached by its link, which they hand
+// out themselves; it is not advertised on the company's list of pages.
+const activeEventTypes = (b) => db.all('SELECT * FROM event_types WHERE business_id = ? AND active = 1 AND owner_user_id IS NULL ORDER BY sort, id', b.id).map(BK.hydrateEt);
 /**
  * What the public page needs: the pages themselves, and the same pages gathered under their type
  * headings in the order the admin put them in.
@@ -133,7 +135,7 @@ module.exports = function publicRoutes(app) {
     const b = getBusiness(req.params.slug);
     if (!b.settings.quote.enabled) throw new HttpError(404, 'Quotes are not enabled');
     const callEt = b.settings.quote.call_event_type_id ? db.get('SELECT slug FROM event_types WHERE id = ? AND business_id = ? AND active = 1', b.settings.quote.call_event_type_id, b.id) : null;
-    const fallbackEt = callEt || db.get('SELECT slug FROM event_types WHERE business_id = ? AND active = 1 ORDER BY sort, id LIMIT 1', b.id);
+    const fallbackEt = callEt || db.get('SELECT slug FROM event_types WHERE business_id = ? AND active = 1 AND owner_user_id IS NULL ORDER BY sort, id LIMIT 1', b.id);
     res.html(page({ title: `${b.settings.quote.title} · ${b.name}`, description: b.settings.quote.intro, business: b, embed: bool(req.query.embed), scripts: ['pricing.js', 'common.js', 'quote.js'],
       data: { business: publicBusiness(b), catalog: Q.catalog(b.id), callEventSlug: fallbackEt?.slug || null } }));
   });
@@ -315,7 +317,7 @@ module.exports = function publicRoutes(app) {
     const q = Q.byToken(req.params.token);
     if (!q) throw new HttpError(404, 'Quote not found');
     const b = B.byId(q.business_id);
-    const callEt = b.settings.quote.call_event_type_id ? db.get('SELECT slug FROM event_types WHERE id = ? AND business_id = ? AND active = 1', b.settings.quote.call_event_type_id, b.id) : db.get('SELECT slug FROM event_types WHERE business_id = ? AND active = 1 ORDER BY sort, id LIMIT 1', b.id);
+    const callEt = b.settings.quote.call_event_type_id ? db.get('SELECT slug FROM event_types WHERE id = ? AND business_id = ? AND active = 1', b.settings.quote.call_event_type_id, b.id) : db.get('SELECT slug FROM event_types WHERE business_id = ? AND active = 1 AND owner_user_id IS NULL ORDER BY sort, id LIMIT 1', b.id);
     res.set('X-Robots-Tag', 'noindex');
     res.html(page({ title: `Your quote · ${b.name}`, business: b, scripts: ['pricing.js', 'common.js', 'quote-view.js'],
       data: { business: publicBusiness(b), quote: Q.publicQuote(q, b), catalog: Q.catalog(b.id), callEventSlug: callEt?.slug || null } }));
