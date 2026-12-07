@@ -305,20 +305,23 @@ async function cancelBooking(booking, reason, by = 'invitee') {
 }
 
 /**
- * Remove bookings for good (test runs, junk). No email or text goes to the customer: a
- * booking that is still on is taken off the host's calendar, and anything queued for it is
- * dropped with it.
+ * Delete bookings without telling the customer. The first delete only hides one: it leaves every
+ * list for the Deleted tab, comes off the host's calendar, frees its time, and anything queued
+ * for it is stopped. From there it can be brought back at a new time (restore) or deleted again,
+ * which removes it for good.
  */
 async function deleteBookings(businessId, ids) {
   const rows = [...new Set((ids || []).map(Number).filter(Number.isInteger))]
     .map((id) => db.get('SELECT * FROM bookings WHERE id = ? AND business_id = ?', id, businessId)).filter(Boolean);
   for (const b of rows) {
+    if (b.status === 'deleted') { db.run('DELETE FROM bookings WHERE id = ?', b.id); continue; }
     if (b.status === 'confirmed') {
       for (const ext of db.json(b.external_events, [])) {
         try { await calendars.deleteEvent(ext); } catch (e) { console.error('[delete booking calendar]', e.message); }
       }
     }
-    db.run('DELETE FROM bookings WHERE id = ?', b.id);
+    db.run("UPDATE bookings SET status = 'deleted', deleted_from = ?, deleted_at = ?, external_events = '[]' WHERE id = ?", b.status, new Date().toISOString(), b.id);
+    try { MSG.cancelQueued(b.id, 'the booking was deleted'); } catch (e) { console.error('[messaging delete]', e.message); }
   }
   return rows.length;
 }
@@ -328,17 +331,21 @@ async function deleteBookings(businessId, ids) {
  * the booking page really offers. With `anyTime`, the team is moving their own call: it stays
  * with the same person and the page's hours, notice, buffers, daily limit and their synced
  * calendars are not consulted, so it can land on a time customers are never shown.
+ * With `restore`, the booking is a cancelled or deleted one being put back on at the new time.
  */
-async function rescheduleBooking(booking, startIso, tz, { anyTime = false } = {}) {
-  if (booking.status !== 'confirmed') throw new HttpError(400, 'This booking was cancelled. Please book a new time.');
+const GONE = ['cancelled', 'deleted'];
+async function rescheduleBooking(booking, startIso, tz, { anyTime = false, restore = false } = {}) {
+  if (restore ? !GONE.includes(booking.status) : booking.status !== 'confirmed') throw new HttpError(400, restore ? 'This booking is already on the calendar.' : 'This booking was cancelled. Please book a new time.');
   const et = hydrateEt(db.get('SELECT * FROM event_types WHERE id = ?', booking.event_type_id));
   if (!et) throw new HttpError(400, 'This booking page is no longer available. Please book a new time.');
-  if (Date.parse(booking.start_utc) < Date.now()) throw new HttpError(400, 'This booking already happened.');
+  if (!restore && Date.parse(booking.start_utc) < Date.now()) throw new HttpError(400, 'This booking already happened.');
   const startMs = Date.parse(startIso);
   if (!Number.isFinite(startMs)) throw new HttpError(400, 'Pick a valid time');
   let hostId = booking.host_user_id;
   if (anyTime) {
     if (startMs <= Date.now()) throw new HttpError(400, 'Pick a time that has not passed yet.');
+    // Someone who has since left the page cannot be handed a call again without anyone choosing it.
+    if (restore && !S.hostsFor(et.id).some((h) => h.id === hostId)) throw new HttpError(409, 'The person this was with is no longer on this booking page. Pick one of the open times instead.');
   } else {
     const hosts = await S.availableHostsAt(et, startMs, { excludeBookingId: booking.id });
     if (!hosts.length) throw new HttpError(409, 'Sorry, that time is not available.');
@@ -348,18 +355,20 @@ async function rescheduleBooking(booking, startIso, tz, { anyTime = false } = {}
   const oldExternal = db.json(booking.external_events, []);
   db.tx(() => {
     const fresh = db.get('SELECT status FROM bookings WHERE id = ?', booking.id);
-    if (!fresh || fresh.status !== 'confirmed') throw new HttpError(400, 'This booking was cancelled. Please book a new time.');
+    if (!fresh || (restore ? !GONE.includes(fresh.status) : fresh.status !== 'confirmed')) throw new HttpError(400, restore ? 'This booking is already on the calendar.' : 'This booking was cancelled. Please book a new time.');
     if (!anyTime) assertFree(et, hostId, startMs, endMs, booking.id);
+    // Back on as a fresh call: no reason, no outcome, and the after-call question can be asked again.
+    if (restore) db.run("UPDATE bookings SET status = 'confirmed', cancel_reason = NULL, outcome = NULL, outcome_at = NULL, deleted_at = NULL, deleted_from = NULL, host_check_sent_at = NULL, host_check_answer = NULL WHERE id = ?", booking.id);
     db.run("UPDATE bookings SET start_utc = ?, end_utc = ?, host_user_id = ?, invitee_tz = ?, external_events = '[]', reminder_sent_at = NULL WHERE id = ?",
       new Date(startMs).toISOString(), new Date(endMs).toISOString(), hostId, T.isValidTz(tz) ? tz : booking.invitee_tz, booking.id);
   });
-  for (const ext of oldExternal) await calendars.deleteEvent(ext);
+  for (const ext of restore ? [] : oldExternal) await calendars.deleteEvent(ext);
   const b = db.get('SELECT * FROM bookings WHERE id = ?', booking.id);
   const ext = await calendars.createEvent(hostId, { summary: `${et.name}: ${b.name || b.email}`, start: startMs, end: endMs, attendeeEmail: b.email, attendeeName: b.name, guests: eventGuests(b, hostId),
     timezone: b.invitee_tz, location: b.location, locationType: PLACES.placeFor(et, b.place_id).type, description: `Rescheduled booking. Manage: ${B.linkFor(B.byId(b.business_id), '/app#/bookings')}` });
   if (ext) db.run('UPDATE bookings SET external_events = ?, location = CASE WHEN ? IS NOT NULL THEN ? ELSE location END WHERE id = ?', JSON.stringify([ext]), ext.join_url, ext.join_url, b.id);
   const business = B.byId(b.business_id);
-  if (b.lead_id) B.logActivity(business.id, b.lead_id, 'booking', `Call rescheduled to ${T.formatDateTime(startMs, business.timezone)}`);
+  if (b.lead_id) B.logActivity(business.id, b.lead_id, 'booking', `Call ${restore ? `brought back (it was ${booking.status}) and set for` : 'rescheduled to'} ${T.formatDateTime(startMs, business.timezone)}`);
   // The old "2 hours before" is now pointing at the wrong moment, so recompute the whole queue.
   try { MSG.rescheduleQueued(b, { previousStart: booking.start_utc }); MSG.scheduleFor(b, 'rescheduled'); } catch (e) { console.error('[messaging reschedule]', e.message); }
   sendBookingEmails('rescheduled', b).catch((e) => console.error('[booking email]', e));

@@ -168,14 +168,18 @@
     });
   }
 
-  function reschedule(id, done) {
+  // Also used to bring a cancelled or deleted call back: same picker, a different endpoint.
+  function reschedule(id, done, { restore = false } = {}) {
+    const verb = restore ? 'Bring it back' : 'Move the call';
+    const path = restore ? 'restore' : 'reschedule';
+    const okMsg = restore ? 'The call is back on. The customer has been emailed the new time.' : 'Call moved. The customer has been emailed.';
     const tz = A.tz();
     const today = new Date().toLocaleDateString('en-CA', { timeZone: tz });
     let from = today;
     let picked = null;
     const addDays = (d, n) => { const x = new Date(`${d}T12:00:00Z`); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().slice(0, 10); };
 
-    A.drawer(`<div class="drawer-head"><div><div class="small muted">Reschedule</div><h2>Pick a new time</h2></div><button class="icon-x" data-close-drawer aria-label="Close">&times;</button></div>
+    A.drawer(`<div class="drawer-head"><div><div class="small muted">${restore ? 'Bring back' : 'Reschedule'}</div><h2>Pick a new time</h2></div><button class="icon-x" data-close-drawer aria-label="Close">&times;</button></div>
       <div class="panel stack">
         <div class="resched-any"><b class="small">Any other time</b>
           <p class="small muted" style="margin:2px 0 8px">Pick a time customers are not offered: outside the page's hours, on a blocked day, or over something on the calendar. It stays with the same person.</p>
@@ -183,8 +187,8 @@
           <p class="small" data-any-note style="margin:8px 0 0" hidden></p></div>
         <div class="row between"><button type="button" class="btn btn-ghost btn-sm" data-prev>← Earlier</button><b class="small" data-label></b><button type="button" class="btn btn-ghost btn-sm" data-next>Later →</button></div>
         <div data-slots><div class="empty-state"><span class="spinner"></span></div></div>
-        <div class="help">Times in ${esc(tz)}. The customer gets a rescheduled email and a new invite, and their reminders move with it.</div>
-        <div class="row between"><button type="button" class="btn btn-ghost" data-close-drawer>Keep the current time</button><button type="button" class="btn btn-primary" data-confirm disabled>Move the call</button></div></div>`, (el) => {
+        <div class="help">Times in ${esc(tz)}. ${restore ? 'The call goes back on the calendar. The customer gets an email and a new invite with this time, and reminders start again.' : 'The customer gets a rescheduled email and a new invite, and their reminders move with it.'}</div>
+        <div class="row between"><button type="button" class="btn btn-ghost" data-close-drawer>${restore ? 'Leave it as it is' : 'Keep the current time'}</button><button type="button" class="btn btn-primary" data-confirm disabled>${verb}</button></div></div>`, (el) => {
       const slotsEl = $('[data-slots]', el);
       const confirmBtn = $('[data-confirm]', el);
       const anyDate = $('[data-any-date]', el), anyTime = $('[data-any-time]', el), anyNote = $('[data-any-note]', el);
@@ -194,16 +198,16 @@
       function typed() {
         overlapOk = false; anyNote.hidden = true;
         custom = !!(anyDate.value && anyTime.value);
-        if (!custom) { if (!picked) { confirmBtn.disabled = true; confirmBtn.textContent = 'Move the call'; } return; }
+        if (!custom) { if (!picked) { confirmBtn.disabled = true; confirmBtn.textContent = verb; } return; }
         picked = null;
         $$('[data-slot]', el).forEach((x) => x.classList.remove('btn-primary'));
         const [h, m] = anyTime.value.split(':').map(Number);
         const label = `${A.dt(anyDate.value + 'T12:00:00Z', { weekday: 'short', hour: undefined, minute: undefined })}, ${h % 12 || 12}:${String(m).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`;
-        confirmBtn.disabled = false; confirmBtn.textContent = `Move to ${label}`;
+        confirmBtn.disabled = false; confirmBtn.textContent = `${restore ? 'Bring back on' : 'Move to'} ${label}`;
       }
       anyDate.addEventListener('input', typed); anyTime.addEventListener('input', typed);
       async function load() {
-        picked = null; clearCustom(); confirmBtn.disabled = true; confirmBtn.textContent = 'Move the call';
+        picked = null; clearCustom(); confirmBtn.disabled = true; confirmBtn.textContent = verb;
         $('[data-label]', el).textContent = `${A.dt(from + 'T12:00:00Z', { hour: undefined, minute: undefined })} onward`;
         $('[data-prev]', el).disabled = from <= today;
         slotsEl.innerHTML = '<div class="empty-state"><span class="spinner"></span></div>';
@@ -224,22 +228,22 @@
           picked = s.dataset.slot; clearCustom(); anyDate.value = ''; anyTime.value = '';
           $$('[data-slot]', el).forEach((x) => x.classList.toggle('btn-primary', x === s));
           confirmBtn.disabled = false;
-          confirmBtn.textContent = `Move to ${A.dt(picked, { weekday: 'short' })}`;
+          confirmBtn.textContent = `${restore ? 'Bring back on' : 'Move to'} ${A.dt(picked, { weekday: 'short' })}`;
           return;
         }
         if (e.target.closest('[data-confirm]') && custom) {
           confirmBtn.disabled = true;
           try {
-            await api('POST', `/bookings/${id}/reschedule`, { any_time: true, date: anyDate.value, time: anyTime.value, tz, overlap_ok: overlapOk });
-            A.toast('Call moved. The customer has been emailed.');
+            await api('POST', `/bookings/${id}/${path}`, { any_time: true, date: anyDate.value, time: anyTime.value, tz, overlap_ok: overlapOk });
+            A.toast(okMsg);
             A.closeDrawer(); done();
           } catch (err) {
             confirmBtn.disabled = false;
             if (err.status === 409 && err.details && err.details.overlap) {
               // Double-booking yourself is allowed here, but only on a second, deliberate press.
-              overlapOk = true; anyNote.hidden = false; anyNote.textContent = `${err.message} Press the button again to move it there anyway.`;
-              confirmBtn.textContent = 'Move it there anyway';
-              A.toast(`${err.message} Press again to move it there anyway.`, true);
+              overlapOk = true; anyNote.hidden = false; anyNote.textContent = `${err.message} Press the button again to put it there anyway.`;
+              confirmBtn.textContent = restore ? 'Bring it back there anyway' : 'Move it there anyway';
+              A.toast(`${err.message} Press again to put it there anyway.`, true);
             } else A.toast(err.message, true);
           }
           return;
@@ -247,7 +251,7 @@
         if (e.target.closest('[data-confirm]') && picked) {
           confirmBtn.disabled = true;
           try {
-            await A.guard(() => api('POST', `/bookings/${id}/reschedule`, { start: picked, timezone: tz }), 'Call moved. The customer has been emailed.');
+            await A.guard(() => api('POST', `/bookings/${id}/${path}`, { start: picked, timezone: tz }), okMsg);
             A.closeDrawer(); done();
           } catch (err) { confirmBtn.disabled = false; if (err.status === 409) load(); }
         }
@@ -375,6 +379,7 @@
     /** Wire the buttons any meeting list uses. Returns true when it handled the click. */
     handle(e, done) {
       const rs = e.target.closest('[data-resched]'); if (rs) { reschedule(Number(rs.dataset.resched), done); return true; }
+      const rb = e.target.closest('[data-restore]'); if (rb) { reschedule(Number(rb.dataset.restore), done, { restore: true }); return true; }
       const ho = e.target.closest('[data-handoff]'); if (ho) { handoff(Number(ho.dataset.handoff), done); return true; }
       const c = e.target.closest('[data-cancel]'); if (c) { cancel(Number(c.dataset.cancel), done); return true; }
       const ns = e.target.closest('[data-noshow]'); if (ns) { setNoShow(Number(ns.dataset.noshow), true).then(done).catch(() => {}); return true; }

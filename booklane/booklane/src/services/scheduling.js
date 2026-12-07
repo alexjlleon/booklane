@@ -191,7 +191,7 @@ function pickHost(et, hostIds, opts = {}) {
   if (hostIds.length === 1) return hostIds[0];
   const since = new Date(Date.now() - 30 * 86400000).toISOString();
   const stats = hostIds.map((id) => {
-    const r = db.get(`SELECT COUNT(*) c, MAX(created_at) last FROM bookings WHERE host_user_id = ? AND event_type_id = ? AND created_at >= ? AND status != 'cancelled'`, id, et.id, since);
+    const r = db.get(`SELECT COUNT(*) c, MAX(created_at) last FROM bookings WHERE host_user_id = ? AND event_type_id = ? AND created_at >= ? AND status NOT IN ('cancelled','deleted')`, id, et.id, since);
     return { id, c: r.c, last: r.last || '' };
   });
   stats.sort((a, b) => a.c - b.c || a.last.localeCompare(b.last) || a.id - b.id);

@@ -487,7 +487,7 @@ module.exports = function adminRoutes(app) {
     const l = getLead(req);
     const et = l.event_type_id ? BK.hydrateEt(db.get('SELECT * FROM event_types WHERE id = ?', l.event_type_id)) : null;
     const quotes = db.all('SELECT * FROM quotes WHERE lead_id = ? ORDER BY id DESC', l.id).map((q) => ({ ...q, details: db.json(q.details, {}), line_items: db.json(q.line_items, []), contract_request: db.json(q.contract_request, null), callback_request: db.json(q.callback_request, null), sync_log: db.json(q.sync_log, []) }));
-    const bookings = db.all('SELECT b.*, e.name event_name, u.name host FROM bookings b LEFT JOIN event_types e ON e.id = b.event_type_id LEFT JOIN users u ON u.id = b.host_user_id WHERE b.lead_id = ? ORDER BY b.start_utc DESC', l.id);
+    const bookings = db.all('SELECT b.*, e.name event_name, u.name host FROM bookings b LEFT JOIN event_types e ON e.id = b.event_type_id LEFT JOIN users u ON u.id = b.host_user_id WHERE b.lead_id = ? AND b.status != \'deleted\' ORDER BY b.start_utc DESC', l.id);
     const activity = db.all('SELECT * FROM activity WHERE lead_id = ? ORDER BY id DESC LIMIT 100', l.id);
     const steps = l.source === 'quote' ? ['Event details', 'Services', 'Contact', 'Review'] : (et?.steps || []).map((s) => s.title || s.key);
     return { lead: { ...l, answers: db.json(l.answers, {}), meta: db.json(l.meta, {}) }, event_type: et ? { id: et.id, name: et.name, slug: et.slug } : null, steps, quotes, bookings, activity, resume_url: L.resumeUrl(B.byId(bid(req)), l) };
@@ -559,13 +559,13 @@ module.exports = function adminRoutes(app) {
     const scope = req.query.scope || 'upcoming';
     // Past includes no-shows: they happened (or were due to), and hiding them would make a
     // person's history look cleaner than it was.
-    const cond = scope === 'past' ? "b.status IN ('confirmed','no_show') AND b.start_utc < ?" : scope === 'cancelled' ? "b.status = 'cancelled' AND ? IS NOT NULL" : "b.status = 'confirmed' AND b.start_utc >= ?";
+    const cond = scope === 'past' ? "b.status IN ('confirmed','no_show') AND b.start_utc < ?" : scope === 'cancelled' ? "b.status = 'cancelled' AND ? IS NOT NULL" : scope === 'deleted' ? "b.status = 'deleted' AND ? IS NOT NULL" : "b.status = 'confirmed' AND b.start_utc >= ?";
     const order = scope === 'upcoming' ? 'ASC' : 'DESC';
     // One person's calls: your own with mine=1, or anyone's by id. Both are parameters, never
     // pasted into the SQL, and an id from another business simply matches nothing.
     const hostId = req.query.mine === '1' ? Number(req.user.id) : (req.query.host ? int(req.query.host, 0) : 0);
     const mine = hostId ? ' AND b.host_user_id = ' + Number(hostId) : '';
-    return db.all(`SELECT b.id, b.token, b.start_utc, b.end_utc, b.invitee_tz, b.name, b.email, b.phone, b.location, b.status, b.outcome, b.answers, b.guests, b.always_invited, b.cancel_reason, b.lead_id, b.external_events,
+    return db.all(`SELECT b.id, b.token, b.start_utc, b.end_utc, b.invitee_tz, b.name, b.email, b.phone, b.location, b.status, b.outcome, b.answers, b.guests, b.always_invited, b.cancel_reason, b.deleted_at, b.deleted_from, b.lead_id, b.external_events,
         b.host_user_id, b.start_utc < ? is_past, e.name event_name, e.color, u.name host FROM bookings b LEFT JOIN event_types e ON e.id = b.event_type_id LEFT JOIN users u ON u.id = b.host_user_id
       WHERE b.business_id = ? AND ${cond}${mine} ORDER BY b.start_utc ${order} LIMIT 300`, now, bid(req), now)
       .map((r) => ({ ...r, answers: db.json(r.answers, {}), guests: db.json(r.guests, []), always_invited: db.json(r.always_invited, []), synced: db.json(r.external_events, []).length > 0, external_events: undefined }));
@@ -633,27 +633,44 @@ module.exports = function adminRoutes(app) {
     return { timezone: tz, from, to, days, host_user_id: bk.host_user_id, event: { name: et.name, duration_min: et.duration_min } };
   });
 
+  // "Any other time": the team types a date and time themselves. It skips the page's open times
+  // entirely and stays with the same person. Landing on another of their calls needs a second,
+  // deliberate press (overlap_ok). Returns the start as an ISO string.
+  const anyTimeStart = (req, bk) => {
+    const et = BK.hydrateEt(db.get('SELECT * FROM event_types WHERE id = ?', bk.event_type_id));
+    if (!et) throw new HttpError(409, 'The booking page for this call no longer exists.');
+    const tz = T.isValidTz(req.body.tz) ? req.body.tz : B.byId(bid(req)).timezone;
+    const m = /^(\d{1,2}):(\d{2})$/.exec(String(req.body.time || ''));
+    if (!T.isDateStr(req.body.date) || !m || Number(m[1]) > 23 || Number(m[2]) > 59) throw new HttpError(422, 'Pick a date and a time.');
+    const startMs = T.zonedToUtc(req.body.date, Number(m[1]) * 60 + Number(m[2]), tz);
+    if (startMs <= Date.now()) throw new HttpError(422, 'Pick a time that has not passed yet.');
+    const clashes = BK.overlapping(bk, startMs, et.duration_min);
+    if (clashes.length && !req.body.overlap_ok) {
+      const c = clashes[0];
+      throw new HttpError(409, `That overlaps the ${T.formatTime(Date.parse(c.start_utc), tz)} call with ${c.name || c.email}${clashes.length > 1 ? ` and ${clashes.length - 1} more` : ''}.`, { overlap: true });
+    }
+    return new Date(startMs).toISOString();
+  };
+
+  // Put a cancelled or deleted call back on, at a new day and time. Same choices as moving one:
+  // one of the page's open times, or any other time. The customer gets the rescheduled email and
+  // invite with the new time, and reminders are queued for it.
+  app.post('/api/admin/bookings/:id/restore', async (req) => {
+    requireRole('host')(req);
+    const bk = ownBooking(req);
+    const any = !!req.body?.any_time;
+    const updated = await BK.rescheduleBooking(bk, any ? anyTimeStart(req, bk) : req.body?.start, bk.invitee_tz, { anyTime: any, restore: true });
+    if (bk.lead_id) B.logActivity(bid(req), bk.lead_id, 'booking', `Brought back by ${actorName(req)}`, { booking_id: bk.id });
+    return { ok: true, start_utc: updated.start_utc, host_user_id: updated.host_user_id };
+  });
+
   // Move a call for someone. The customer gets the same rescheduled email and invite as if they
   // had moved it themselves, and queued reminders move with it.
   app.post('/api/admin/bookings/:id/reschedule', async (req) => {
     requireRole('host')(req);
     const bk = ownBooking(req);
-    // "Any other time": the team types a date and time themselves. It skips the page's open
-    // times entirely, stays with the same person, and keeps the customer's own timezone.
     if (req.body?.any_time) {
-      const et = BK.hydrateEt(db.get('SELECT * FROM event_types WHERE id = ?', bk.event_type_id));
-      if (!et) throw new HttpError(409, 'The booking page for this call no longer exists.');
-      const tz = T.isValidTz(req.body.tz) ? req.body.tz : B.byId(bid(req)).timezone;
-      const m = /^(\d{1,2}):(\d{2})$/.exec(String(req.body.time || ''));
-      if (!T.isDateStr(req.body.date) || !m || Number(m[1]) > 23 || Number(m[2]) > 59) throw new HttpError(422, 'Pick a date and a time.');
-      const startMs = T.zonedToUtc(req.body.date, Number(m[1]) * 60 + Number(m[2]), tz);
-      if (startMs <= Date.now()) throw new HttpError(422, 'Pick a time that has not passed yet.');
-      const clashes = BK.overlapping(bk, startMs, et.duration_min);
-      if (clashes.length && !req.body.overlap_ok) {
-        const c = clashes[0];
-        throw new HttpError(409, `That overlaps the ${T.formatTime(Date.parse(c.start_utc), tz)} call with ${c.name || c.email}${clashes.length > 1 ? ` and ${clashes.length - 1} more` : ''}.`, { overlap: true });
-      }
-      const updated = await BK.rescheduleBooking(bk, new Date(startMs).toISOString(), bk.invitee_tz, { anyTime: true });
+      const updated = await BK.rescheduleBooking(bk, anyTimeStart(req, bk), bk.invitee_tz, { anyTime: true });
       if (bk.lead_id) B.logActivity(bid(req), bk.lead_id, 'booking', `Rescheduled by ${actorName(req)} to a time outside the open hours`, { booking_id: bk.id });
       return { ok: true, start_utc: updated.start_utc, host_user_id: updated.host_user_id, any_time: true };
     }
@@ -759,7 +776,8 @@ module.exports = function adminRoutes(app) {
     return out;
   });
 
-  // Delete for good, without telling the customer. For test bookings; real ones should be cancelled.
+  // Delete without telling the customer. The first delete moves a booking to the Deleted tab,
+  // where it can be brought back at a new time; deleting it there removes it for good.
   app.post('/api/admin/bookings/delete', async (req) => {
     requireRole('admin')(req);
     const ids = [].concat(req.body?.ids || []).slice(0, 1000);

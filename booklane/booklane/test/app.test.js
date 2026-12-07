@@ -2327,6 +2327,45 @@ test('an admin can move anyone\'s call to a real open time, and the reminders mo
   assert.equal((await req('POST', `/api/admin/bookings/${bk.id}/reschedule`, { any_time: true, date: oddDay, time: '25:00' }, { cookie: ownerCookie })).status, 422);
   const cust = await req('POST', `/api/public/bookings/${bk.token}/reschedule`, { any_time: true, start: oddIso, timezone: 'America/Chicago' });
   assert.equal(cust.status, 409, 'the customer link only moves to open times');
+
+  // Bring back: a cancelled or deleted call goes back on the calendar at a new day and time.
+  const restore = (body) => req('POST', `/api/admin/bookings/${bk.id}/restore`, body, { cookie: ownerCookie });
+  assert.equal((await restore({ start: target.start })).status, 400, 'a call that is still on cannot be brought back');
+  assert.equal((await req('POST', `/api/admin/bookings/${bk.id}/cancel`, { reason: 'Changed plans' }, { cookie: ownerCookie })).status, 200);
+  assert.equal(db.get('SELECT status FROM bookings WHERE id = ?', bk.id).status, 'cancelled');
+  const mailsBefore = db.get("SELECT COUNT(*) c FROM email_log WHERE booking_id = ? AND subject LIKE 'Rescheduled:%'", bk.id).c;
+  // The picker still lists open times for a call that is off the calendar.
+  assert.equal((await req('GET', `/api/admin/bookings/${bk.id}/slots?from=${from}&to=${T.addDays(from, 10)}&tz=America/Chicago`, null, { cookie: ownerCookie })).status, 200);
+  const back = await restore({ start: target.start, timezone: 'America/Chicago' });
+  assert.equal(back.status, 200, JSON.stringify(back.data));
+  let row = db.get('SELECT * FROM bookings WHERE id = ?', bk.id);
+  assert.equal(row.status, 'confirmed');
+  assert.equal(row.start_utc, target.start);
+  assert.equal(row.cancel_reason, null);
+  assert.equal(row.host_user_id, pat);
+  await new Promise((r) => setTimeout(r, 50));
+  assert.ok(db.get("SELECT COUNT(*) c FROM email_log WHERE booking_id = ? AND subject LIKE 'Rescheduled:%'", bk.id).c > mailsBefore, 'the customer is emailed the new time');
+  // An open time that someone else has is still refused on the open-times path.
+  await req('POST', `/api/admin/bookings/${bk.id}/cancel`, {}, { cookie: ownerCookie });
+  assert.equal((await restore({ start: first })).status, 409);
+  assert.equal(db.get('SELECT status FROM bookings WHERE id = ?', bk.id).status, 'cancelled', 'a refused bring-back changes nothing');
+
+  // Deleted: gone from the lists and its time is free, until it is brought back at any time.
+  await restore({ start: target.start });
+  assert.equal((await req('POST', '/api/admin/bookings/delete', { ids: [bk.id] }, { cookie: ownerCookie })).data.deleted, 1);
+  assert.equal(db.get('SELECT status FROM bookings WHERE id = ?', bk.id).status, 'deleted');
+  const freed = await req("GET", `/api/public/b/${bizSlug}/e/${page.slug}/slots?from=${from}&to=${T.addDays(from, 10)}&tz=America/Chicago`);
+  assert.ok(JSON.stringify(freed.data).includes(target.start), 'a deleted call frees its time for customers');
+  assert.equal((await req('POST', `/api/public/bookings/${bk.token}/reschedule`, { start: target.start })).status, 404);
+  const any = await restore({ any_time: true, date: oddDay, time: '03:15', tz: 'America/Chicago' });
+  assert.equal(any.status, 200, JSON.stringify(any.data));
+  row = db.get('SELECT * FROM bookings WHERE id = ?', bk.id);
+  assert.equal(row.status, 'confirmed');
+  assert.equal(row.start_utc, oddIso);
+  assert.equal(row.deleted_at, null);
+  assert.equal(row.host_user_id, pat);
+  assert.ok((await req('GET', '/api/admin/bookings?scope=upcoming', null, { cookie: ownerCookie })).data.some((b) => b.id === bk.id), 'back under Upcoming');
+  assert.equal((await req('GET', `/booking/${bk.token}`)).status, 200, "the customer's link works again");
 });
 
 test('a host can pass their own call to a free teammate on the same page, at the same time', async () => {
@@ -2767,9 +2806,21 @@ test('leads and bookings can be deleted several at once, quietly, and only your 
   const dBk = await req('POST', '/api/admin/bookings/delete', { ids: [bk.id, 99999999] }, { cookie: ownerCookie });
   assert.equal(dBk.status, 200, JSON.stringify(dBk.data));
   assert.equal(dBk.data.deleted, 1);
-  assert.equal(db.get('SELECT 1 FROM bookings WHERE id = ?', bk.id), undefined);
-  assert.equal(db.get("SELECT COUNT(*) c FROM scheduled_messages WHERE booking_id = ?", bk.id).c, 0, 'nothing left queued for it');
+  // The first delete only hides it: off every list but Deleted, nothing left to send, link dead.
+  const hidden = db.get('SELECT * FROM bookings WHERE id = ?', bk.id);
+  assert.equal(hidden.status, 'deleted');
+  assert.equal(hidden.deleted_from, 'confirmed');
+  assert.ok(hidden.deleted_at);
+  assert.equal(db.get("SELECT COUNT(*) c FROM scheduled_messages WHERE booking_id = ? AND status = 'queued'", bk.id).c, 0, 'nothing left queued for it');
   assert.equal(db.get("SELECT COUNT(*) c FROM email_log WHERE to_addr LIKE '%clearout%'").c, mailsBefore, 'the customer is not emailed');
+  for (const scope of ['upcoming', 'past', 'cancelled']) assert.ok(!(await req('GET', `/api/admin/bookings?scope=${scope}`, null, { cookie: ownerCookie })).data.some((b) => b.id === bk.id), scope);
+  assert.ok((await req('GET', '/api/admin/bookings?scope=deleted', null, { cookie: ownerCookie })).data.some((b) => b.id === bk.id), 'listed under Deleted');
+  assert.equal((await req('GET', `/booking/${bk.token}`)).status, 404, "the customer's link no longer opens");
+  assert.equal((await req('POST', `/api/public/bookings/${bk.token}/cancel`, {})).status, 404);
+  // Deleting it again, from the Deleted tab, removes it for good.
+  const gone = await req('POST', '/api/admin/bookings/delete', { ids: [bk.id] }, { cookie: ownerCookie });
+  assert.equal(gone.data.deleted, 1);
+  assert.equal(db.get('SELECT 1 FROM bookings WHERE id = ?', bk.id), undefined);
 
   const dL = await req('POST', '/api/admin/leads/delete', { ids: [bk.lead_id, qLead] }, { cookie: ownerCookie });
   assert.equal(dL.status, 200, JSON.stringify(dL.data));
