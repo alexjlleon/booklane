@@ -263,7 +263,9 @@ async function submit(business, form, body = {}) {
   // Nothing to book: the lead is the whole point.
   L.setStatus(lead, 'new', { complete: true });
   B.logActivity(business.id, lead.id, 'form', `Submitted ${f.name}`, { form_id: f.id });
-  try { await notifyTeam(business, f, lead, contact, answers); } catch { /* the email log records it */ }
+  // A failure here must not cost the customer their thank-you, but it must not be silent either:
+  // this email is how the team learns a lead exists.
+  try { await notifyTeam(business, f, lead, contact, answers); } catch (e) { console.error('[form notify] failed for', business.slug, f.slug, e.message); }
   return { kind: 'done', copy: f.copy, redirect: f.copy.redirect_url || '' };
 }
 
@@ -271,7 +273,7 @@ async function notifyTeam(business, form, lead, contact, answers) {
   if (!form.copy.notify) return;
   const { sendEmail, layout, rows } = require('../lib/email');
   const B = require('./business');
-  const to = B.teamEmails ? B.teamEmails(business.id) : [];
+  const to = B.teamEmails(business);
   if (!to.length) return;
   const pairs = [['Form', form.name], ['Name', [contact.first_name, contact.last_name].filter(Boolean).join(' ')], ['Email', contact.email], ['Phone', contact.phone]]
     .concat(Object.entries(answers).map(([k, v]) => [k.replace(/_/g, ' '), Array.isArray(v) ? v.join(', ') : String(v)]));
