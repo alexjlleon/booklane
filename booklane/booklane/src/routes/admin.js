@@ -638,6 +638,25 @@ module.exports = function adminRoutes(app) {
   app.post('/api/admin/bookings/:id/reschedule', async (req) => {
     requireRole('host')(req);
     const bk = ownBooking(req);
+    // "Any other time": the team types a date and time themselves. It skips the page's open
+    // times entirely, stays with the same person, and keeps the customer's own timezone.
+    if (req.body?.any_time) {
+      const et = BK.hydrateEt(db.get('SELECT * FROM event_types WHERE id = ?', bk.event_type_id));
+      if (!et) throw new HttpError(409, 'The booking page for this call no longer exists.');
+      const tz = T.isValidTz(req.body.tz) ? req.body.tz : B.byId(bid(req)).timezone;
+      const m = /^(\d{1,2}):(\d{2})$/.exec(String(req.body.time || ''));
+      if (!T.isDateStr(req.body.date) || !m || Number(m[1]) > 23 || Number(m[2]) > 59) throw new HttpError(422, 'Pick a date and a time.');
+      const startMs = T.zonedToUtc(req.body.date, Number(m[1]) * 60 + Number(m[2]), tz);
+      if (startMs <= Date.now()) throw new HttpError(422, 'Pick a time that has not passed yet.');
+      const clashes = BK.overlapping(bk, startMs, et.duration_min);
+      if (clashes.length && !req.body.overlap_ok) {
+        const c = clashes[0];
+        throw new HttpError(409, `That overlaps the ${T.formatTime(Date.parse(c.start_utc), tz)} call with ${c.name || c.email}${clashes.length > 1 ? ` and ${clashes.length - 1} more` : ''}.`, { overlap: true });
+      }
+      const updated = await BK.rescheduleBooking(bk, new Date(startMs).toISOString(), bk.invitee_tz, { anyTime: true });
+      if (bk.lead_id) B.logActivity(bid(req), bk.lead_id, 'booking', `Rescheduled by ${actorName(req)} to a time outside the open hours`, { booking_id: bk.id });
+      return { ok: true, start_utc: updated.start_utc, host_user_id: updated.host_user_id, any_time: true };
+    }
     const updated = await BK.rescheduleBooking(bk, req.body?.start, req.body?.timezone || bk.invitee_tz);
     if (bk.lead_id) B.logActivity(bid(req), bk.lead_id, 'booking', `Rescheduled by ${actorName(req)}`, { booking_id: bk.id });
     return { ok: true, start_utc: updated.start_utc, host_user_id: updated.host_user_id };

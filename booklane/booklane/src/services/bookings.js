@@ -323,22 +323,33 @@ async function deleteBookings(businessId, ids) {
   return rows.length;
 }
 
-async function rescheduleBooking(booking, startIso, tz) {
+/**
+ * Move a booking. A customer (and the open-times picker in the admin) can only move it to a time
+ * the booking page really offers. With `anyTime`, the team is moving their own call: it stays
+ * with the same person and the page's hours, notice, buffers, daily limit and their synced
+ * calendars are not consulted, so it can land on a time customers are never shown.
+ */
+async function rescheduleBooking(booking, startIso, tz, { anyTime = false } = {}) {
   if (booking.status !== 'confirmed') throw new HttpError(400, 'This booking was cancelled. Please book a new time.');
   const et = hydrateEt(db.get('SELECT * FROM event_types WHERE id = ?', booking.event_type_id));
   if (!et) throw new HttpError(400, 'This booking page is no longer available. Please book a new time.');
   if (Date.parse(booking.start_utc) < Date.now()) throw new HttpError(400, 'This booking already happened.');
   const startMs = Date.parse(startIso);
   if (!Number.isFinite(startMs)) throw new HttpError(400, 'Pick a valid time');
-  const hosts = await S.availableHostsAt(et, startMs, { excludeBookingId: booking.id });
-  if (!hosts.length) throw new HttpError(409, 'Sorry, that time is not available.');
-  const hostId = hosts.includes(booking.host_user_id) ? booking.host_user_id : S.pickHost(et, hosts, { servicesCount: booking.services_count });
+  let hostId = booking.host_user_id;
+  if (anyTime) {
+    if (startMs <= Date.now()) throw new HttpError(400, 'Pick a time that has not passed yet.');
+  } else {
+    const hosts = await S.availableHostsAt(et, startMs, { excludeBookingId: booking.id });
+    if (!hosts.length) throw new HttpError(409, 'Sorry, that time is not available.');
+    hostId = hosts.includes(booking.host_user_id) ? booking.host_user_id : S.pickHost(et, hosts, { servicesCount: booking.services_count });
+  }
   const endMs = startMs + et.duration_min * 60000;
   const oldExternal = db.json(booking.external_events, []);
   db.tx(() => {
     const fresh = db.get('SELECT status FROM bookings WHERE id = ?', booking.id);
     if (!fresh || fresh.status !== 'confirmed') throw new HttpError(400, 'This booking was cancelled. Please book a new time.');
-    assertFree(et, hostId, startMs, endMs, booking.id);
+    if (!anyTime) assertFree(et, hostId, startMs, endMs, booking.id);
     db.run("UPDATE bookings SET start_utc = ?, end_utc = ?, host_user_id = ?, invitee_tz = ?, external_events = '[]', reminder_sent_at = NULL WHERE id = ?",
       new Date(startMs).toISOString(), new Date(endMs).toISOString(), hostId, T.isValidTz(tz) ? tz : booking.invitee_tz, booking.id);
   });
@@ -353,6 +364,15 @@ async function rescheduleBooking(booking, startIso, tz) {
   try { MSG.rescheduleQueued(b, { previousStart: booking.start_utc }); MSG.scheduleFor(b, 'rescheduled'); } catch (e) { console.error('[messaging reschedule]', e.message); }
   sendBookingEmails('rescheduled', b).catch((e) => console.error('[booking email]', e));
   return b;
+}
+
+// The host's other calls that a move to this time would sit on top of (ignoring buffers), so the
+// team can be warned before they double-book themselves on purpose.
+function overlapping(booking, startMs, durationMin) {
+  const endMs = startMs + durationMin * 60000;
+  return db.all(`SELECT id, name, email, start_utc FROM bookings WHERE host_user_id = ? AND status = 'confirmed' AND id != ?
+    AND datetime(start_utc) < datetime(?) AND datetime(end_utc) > datetime(?) ORDER BY start_utc`,
+  booking.host_user_id, booking.id, new Date(endMs).toISOString(), new Date(startMs).toISOString());
 }
 
 // Pass a call to a teammate at the same time. The new person must be on the call's booking page
@@ -472,4 +492,4 @@ async function sendReminders() {
   }
 }
 
-module.exports = { createBooking, cancelBooking, deleteBookings, rescheduleBooking, reassignBooking, addGuests, removeGuest, guestsAllowed, guestsOf, alwaysOf, sanitizeInvitees, MAX_ALWAYS, nounOf, MAX_GUESTS, sendReminders, hydrateEt, bookingPayload, bookingView, validateContact };
+module.exports = { createBooking, cancelBooking, deleteBookings, rescheduleBooking, overlapping, reassignBooking, addGuests, removeGuest, guestsAllowed, guestsOf, alwaysOf, sanitizeInvitees, MAX_ALWAYS, nounOf, MAX_GUESTS, sendReminders, hydrateEt, bookingPayload, bookingView, validateContact };
