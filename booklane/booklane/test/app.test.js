@@ -1405,6 +1405,12 @@ test('a short form just records a lead', async () => {
   assert.equal(lead.first_name, 'Dana');
   assert.match(JSON.parse(lead.answers).interest, /Photography/);
   assert.ok(lead.form_id, 'and the lead remembers which form it came from');
+
+  // The team hears about it: without this email nobody knows the lead exists.
+  const alert = db.get("SELECT * FROM email_log WHERE subject LIKE '%: Dana' ORDER BY id DESC LIMIT 1");
+  assert.ok(alert, 'the team is emailed about the submission');
+  assert.ok(alert.to_addr, 'and the email has someone to go to');
+  assert.match(alert.html, /dana@example\.com/);
 });
 
 test('a required field cannot be skipped, and a hidden one is not demanded', async () => {
