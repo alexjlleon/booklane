@@ -146,3 +146,90 @@ test('they can delete their own page; removing a person switches their pages off
   assert.equal((await req('DELETE', `/api/admin/team/${senior.id}`, null, { cookie: owner })).status, 200);
   assert.equal(db.get('SELECT active FROM event_types WHERE id = ?', ownPage.id).active, 0);
 });
+
+// ---- Clone, and an admin's say over someone's own page ----
+let seniorB, cloneSrc;
+test('set up for cloning: a company page with two hosts, a route and always-invited people', async () => {
+  seniorB = await join('tasha@own.test', 'Tasha Senior', 'host', 'senior');
+  const steps = [
+    { type: 'questions', title: 'About you', questions: [{ label: 'Who are you', type: 'choice', options: ['New', 'Client'], routes: { Client: companyPage.id } }] },
+    { type: 'contact', title: 'Contact' }, { type: 'schedule', title: 'Pick a time' },
+  ];
+  const r = await req('POST', '/api/admin/event-types', { name: 'Venue tour', duration_min: 50, color: '#112233', hosts: [ownerId, staff.id], steps, noun: 'tour', always_invite: [{ name: 'Jen', email: 'jen@own.test' }] }, { cookie: owner });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  cloneSrc = r.data;
+});
+
+test('staff below senior cannot clone', async () => {
+  assert.equal((await req('POST', `/api/admin/event-types/${cloneSrc.id}/clone`, {}, { cookie: staff.cookie })).status, 403);
+});
+
+test('senior staff clone a company page into a page of their own', async () => {
+  const r = await req('POST', `/api/admin/event-types/${cloneSrc.id}/clone`, {}, { cookie: seniorB.cookie });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  const c = r.data;
+  assert.equal(c.name, 'Venue tour with Tasha');
+  assert.equal(c.slug, 'venue-tour-tasha');
+  assert.equal(c.owner_user_id, seniorB.id);
+  assert.deepEqual(c.hosts, [seniorB.id]);
+  assert.equal(c.active, false);
+  assert.equal(c.duration_min, 50);
+  assert.equal(c.color, '#112233');
+  assert.equal(c.settings.noun, 'tour');
+  assert.equal(c.settings.always_invite, undefined);
+  assert.deepEqual(c.steps[0].questions[0].routes, {});
+  // The original is untouched.
+  const src = (await pages(owner)).event_types.find((e) => e.id === cloneSrc.id);
+  assert.deepEqual(src.hosts.sort(), [ownerId, staff.id].sort());
+  assert.equal(src.settings.always_invite.length, 1);
+  // A second copy gets its own link.
+  const again = await req('POST', `/api/admin/event-types/${cloneSrc.id}/clone`, {}, { cookie: seniorB.cookie });
+  assert.equal(again.data.slug, 'venue-tour-tasha-2');
+  assert.equal((await req('DELETE', `/api/admin/event-types/${again.data.id}`, null, { cookie: seniorB.cookie })).status, 200);
+});
+
+test('an admin\'s clone is a company page with the same people and settings', async () => {
+  const r = await req('POST', `/api/admin/event-types/${cloneSrc.id}/clone`, {}, { cookie: owner });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.equal(r.data.name, 'Venue tour (copy)');
+  assert.equal(r.data.owner_user_id, null);
+  assert.equal(r.data.active, false);
+  assert.deepEqual(r.data.hosts.sort(), [ownerId, staff.id].sort());
+  assert.equal(r.data.settings.always_invite.length, 1);
+  assert.equal(r.data.steps[0].questions[0].routes.Client, companyPage.id);
+});
+
+test('an admin can lock someone\'s own page; the owner then cannot change or delete it', async () => {
+  const mine = (await pages(seniorB.cookie)).event_types.find((e) => e.owner_user_id === seniorB.id);
+  assert.equal(mine.can_edit, true);
+  const set = await req('PATCH', `/api/admin/event-types/${mine.id}`, { duration_min: 20, active: true, owner_locked: true }, { cookie: owner });
+  assert.equal(set.status, 200, JSON.stringify(set.data));
+  assert.equal(set.data.owner_locked, 1);
+  const tryEdit = await req('PATCH', `/api/admin/event-types/${mine.id}`, { duration_min: 90 }, { cookie: seniorB.cookie });
+  assert.equal(tryEdit.status, 403);
+  assert.match(tryEdit.data.error, /locked/);
+  assert.equal((await req('DELETE', `/api/admin/event-types/${mine.id}`, null, { cookie: seniorB.cookie })).status, 403);
+  assert.equal((await pages(seniorB.cookie)).event_types.find((e) => e.id === mine.id).can_edit, false);
+  assert.equal(db.get('SELECT duration_min FROM event_types WHERE id = ?', mine.id).duration_min, 20);
+  // Staff cannot lift the lock or claim a page for themselves.
+  const unlocked = await req('PATCH', `/api/admin/event-types/${mine.id}`, { owner_locked: false }, { cookie: owner });
+  assert.equal(unlocked.data.owner_locked, 0);
+  const sneaky = await req('PATCH', `/api/admin/event-types/${mine.id}`, { owner_locked: true, owner_user_id: null, name: 'Venue tour with Tasha' , slug: mine.slug }, { cookie: seniorB.cookie });
+  assert.equal(sneaky.status, 200);
+  assert.equal(sneaky.data.owner_user_id, seniorB.id);
+  assert.equal(sneaky.data.owner_locked, 0);
+});
+
+test('an admin can hand a page to someone, or take one back for the company', async () => {
+  const mine = (await pages(owner)).event_types.find((e) => e.owner_user_id === seniorB.id);
+  const back = await req('PATCH', `/api/admin/event-types/${mine.id}`, { owner_user_id: null, hosts: [seniorB.id, ownerId] }, { cookie: owner });
+  assert.equal(back.status, 200, JSON.stringify(back.data));
+  assert.equal(back.data.owner_user_id, null);
+  assert.deepEqual(back.data.hosts.sort(), [seniorB.id, ownerId].sort());
+  assert.equal((await req('PATCH', `/api/admin/event-types/${mine.id}`, { duration_min: 15 }, { cookie: seniorB.cookie })).status, 403);
+  const given = await req('PATCH', `/api/admin/event-types/${mine.id}`, { owner_user_id: seniorB.id, hosts: [seniorB.id, ownerId] }, { cookie: owner });
+  assert.equal(given.data.owner_user_id, seniorB.id);
+  assert.deepEqual(given.data.hosts, [seniorB.id]);
+  assert.equal((await req('PATCH', `/api/admin/event-types/${mine.id}`, { duration_min: 15, slug: mine.slug }, { cookie: seniorB.cookie })).status, 200);
+  assert.equal((await req('PATCH', `/api/admin/event-types/${mine.id}`, { owner_user_id: 999999 }, { cookie: owner })).status, 422);
+});

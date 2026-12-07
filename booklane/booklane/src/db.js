@@ -323,6 +323,9 @@ for (const sql of [
   // A booking page that belongs to one person: a senior member of staff made it for themselves, to
   // hand out their own link. NULL is a company page, which only admins create and edit.
   'ALTER TABLE event_types ADD COLUMN owner_user_id INTEGER',
+  // An admin's hold on someone's own page: while set, its owner can open the link and copy it but
+  // not change or delete the page, so what the admin set stays set.
+  'ALTER TABLE event_types ADD COLUMN owner_locked INTEGER NOT NULL DEFAULT 0',
   // A booking type whose pages hand each call to a level by how many services the customer picked:
   // three or more to senior staff, two to junior staff, one to staff.
   'ALTER TABLE booking_types ADD COLUMN match_by_services INTEGER NOT NULL DEFAULT 0',
