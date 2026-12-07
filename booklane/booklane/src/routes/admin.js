@@ -43,7 +43,11 @@ const isAdmin = (req) => ROLE_RANK[req.membership?.role] >= ROLE_RANK.admin;
 // Company pages, and everyone else's, stay with admins.
 const isSenior = (req) => !isAdmin(req) && req.membership?.level === 'senior';
 const canCreatePages = (req) => isAdmin(req) || isSenior(req);
-const canEditPage = (req, et) => isAdmin(req) || (isSenior(req) && !!et.owner_user_id && et.owner_user_id === req.user.id);
+// Admins always can. The owner can until an admin locks the page.
+const canEditPage = (req, et) => isAdmin(req) || (isSenior(req) && !!et.owner_user_id && et.owner_user_id === req.user.id && !et.owner_locked);
+const pageDenied = (req, et, verb) => (!isSenior(req) ? 'You do not have permission to do that'
+  : et.owner_user_id === req.user.id && et.owner_locked ? `An admin has locked this page, so only an admin can ${verb} it`
+    : `You can only ${verb} booking pages you created`);
 
 function meResponse(req) {
   const cur = req.membership ? B.byId(req.membership.id) : null;
@@ -831,6 +835,21 @@ module.exports = function adminRoutes(app) {
       booking_type_id: b.booking_type_id === undefined ? (existing ? existing.booking_type_id : null) : ORG.typeIdFor(businessId, b.booking_type_id),
     };
     if (personal && !existing) f.owner_user_id = req.user.id;
+    // Whose page it is, and whether its owner may still change it: an admin's call alone. Handing a
+    // page to someone makes them its one host; making it a company page leaves the hosts as they are.
+    let newOwner = null;
+    if (!personal) {
+      if (b.owner_user_id !== undefined) {
+        const to = b.owner_user_id === null || b.owner_user_id === '' ? null : Number(b.owner_user_id);
+        if (to !== null && !members(businessId).some((m) => m.id === to)) throw new HttpError(422, 'That person is not on this team', { owner_user_id: 'Not on this team' });
+        f.owner_user_id = to;
+        if (to !== null && to !== (existing ? existing.owner_user_id : null)) newOwner = to;
+        if (to === null) f.owner_locked = 0;
+      }
+      const owned = f.owner_user_id !== undefined ? f.owner_user_id : existing?.owner_user_id;
+      if (b.owner_locked !== undefined && owned) f.owner_locked = bool(b.owner_locked) ? 1 : 0;
+      if (newOwner) { b.hosts = [newOwner]; f.assignment = 'single'; }
+    }
     // Page-level display choices live in settings. Only what this save sends is changed, so a
     // screen that does not know about a setting never resets it.
     if (b.show_progress !== undefined || b.allow_guests !== undefined || b.book_button !== undefined || b.noun !== undefined || b.guest_label !== undefined || b.style !== undefined || b.always_invite !== undefined) {
@@ -888,16 +907,52 @@ module.exports = function adminRoutes(app) {
     requireRole('host')(req);
     const et = db.get('SELECT * FROM event_types WHERE id = ? AND business_id = ?', int(req.params.id), bid(req));
     if (!et) throw new HttpError(404, 'Not found');
-    if (!canEditPage(req, et)) throw new HttpError(403, isSenior(req) ? 'You can only change booking pages you created' : 'You do not have permission to do that');
+    if (!canEditPage(req, et)) throw new HttpError(403, pageDenied(req, et, 'change'));
     // Saying so beats letting the save fail on a rule that was never meant to apply to it.
     if (et.kind === 'session') throw new HttpError(409, `"${et.name}" is a session, so it is edited under Sessions & markets rather than here.`);
     return saveEventType(req, et);
+  });
+  // A copy to start from. An admin's copy is a company page with the same people on it. Senior
+  // staff get a page of their own: just them on it, nothing routed to anyone else's calendar, and
+  // none of the company's always-invited people carried over. Either way the copy is off until
+  // someone has looked it over, and the automations limited to the original do not follow it.
+  app.post('/api/admin/event-types/:id/clone', (req) => {
+    requireRole('host')(req);
+    if (!canCreatePages(req)) throw new HttpError(403, 'Only senior staff and admins can create booking pages');
+    const businessId = bid(req);
+    const src = db.get('SELECT * FROM event_types WHERE id = ? AND business_id = ?', int(req.params.id), businessId);
+    if (!src) throw new HttpError(404, 'Not found');
+    if ((src.kind || 'call') === 'session') throw new HttpError(409, `"${src.name}" is a session, so it is copied under Sessions & markets rather than here.`);
+    const personal = !isAdmin(req);
+    const first = String(req.user.name || '').trim().split(/\s+/)[0];
+    const name = clampStr(personal && first ? `${src.name} with ${first}` : `${src.name} (copy)`, 120);
+    const base = slugify(personal && first ? `${src.slug}-${first}` : `${src.slug}-copy`) || 'page-copy';
+    let slug = base; let i = 2;
+    while (db.get('SELECT 1 FROM event_types WHERE business_id = ? AND slug = ?', businessId, slug)) slug = `${base}-${i++}`;
+    const row = { ...src, slug, name, active: 0, owner_user_id: personal ? req.user.id : null, owner_locked: 0,
+      sort: (db.get('SELECT MAX(sort) m FROM event_types WHERE business_id = ?', businessId).m || 0) + 1 };
+    delete row.id; delete row.created_at;
+    if (personal) {
+      row.assignment = 'single';
+      row.steps = JSON.stringify(db.json(src.steps, []).map((s) => (s && Array.isArray(s.questions) ? { ...s, questions: s.questions.map((q) => ({ ...q, routes: {} })) } : s)));
+      const settings = db.json(src.settings, {});
+      delete settings.always_invite;
+      row.settings = JSON.stringify(settings);
+    }
+    let id;
+    db.tx(() => {
+      const keys = Object.keys(row);
+      id = db.run(`INSERT INTO event_types (${keys.join(', ')}) VALUES (${keys.map(() => '?').join(', ')})`, ...keys.map((k) => row[k])).lastId;
+      if (personal) db.run('INSERT INTO event_type_hosts (event_type_id, user_id, priority) VALUES (?,?,2)', id, req.user.id);
+      else db.run('INSERT INTO event_type_hosts (event_type_id, user_id, priority) SELECT ?, user_id, priority FROM event_type_hosts WHERE event_type_id = ?', id, src.id);
+    });
+    return etOut(db.get('SELECT * FROM event_types WHERE id = ?', id));
   });
   app.delete('/api/admin/event-types/:id', (req) => {
     requireRole('host')(req);
     const et = db.get('SELECT * FROM event_types WHERE id = ? AND business_id = ?', int(req.params.id), bid(req));
     if (!et) throw new HttpError(404, 'Not found');
-    if (!canEditPage(req, et)) throw new HttpError(403, isSenior(req) ? 'You can only delete booking pages you created' : 'You do not have permission to do that');
+    if (!canEditPage(req, et)) throw new HttpError(403, pageDenied(req, et, 'delete'));
     const r = db.run('DELETE FROM event_types WHERE id = ? AND business_id = ?', et.id, bid(req));
     if (!r.changes) throw new HttpError(404, 'Not found');
     return { ok: true };

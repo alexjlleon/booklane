@@ -24,15 +24,25 @@
           <div class="row between"><h3>${esc(et.name)}</h3>${et.active ? '' : '<span class="pill">Off</span>'}</div>
           <div class="small muted" style="margin:4px 0 10px">${et.duration_min} min · ${esc(d.location_types[et.location_type])} · ${et.steps.length} steps</div>
           <div class="small" style="margin:-6px 0 10px">${[(d.booking_types || []).find((t) => t.id === et.booking_type_id), (d.teams || []).find((t) => t.id === et.team_id)]
-    .filter(Boolean).map((t) => `<span class="pill">${esc(t.name)}</span>`).join(' ') || (et.owner_user_id ? '' : '<span class="pill partial">Not filed</span>')}${et.owner_user_id ? ` <span class="pill booked" title="Made by this person for themselves. Not shown on the company's list of pages; customers reach it by its link.">${et.owner_user_id === A.me.user.id ? 'Your own page' : `${esc(((d.members.find((m) => m.id === et.owner_user_id) || {}).name || 'Someone').split(' ')[0])}'s own page`}</span>` : ''}</div>
+    .filter(Boolean).map((t) => `<span class="pill">${esc(t.name)}</span>`).join(' ') || (et.owner_user_id ? '' : '<span class="pill partial">Not filed</span>')}${et.owner_user_id ? ` <span class="pill booked" title="Made by this person for themselves. Not shown on the company's list of pages; customers reach it by its link.">${et.owner_user_id === A.me.user.id ? 'Your own page' : `${esc(((d.members.find((m) => m.id === et.owner_user_id) || {}).name || 'Someone').split(' ')[0])}'s own page`}</span>${et.owner_locked ? ' <span class="pill" title="An admin has locked this page. Its owner can hand out the link but only an admin can change it.">Locked</span>' : ''}` : ''}</div>
           <div class="small">${esc(et.hosts.map((h) => (d.members.find((m) => m.id === h) || {}).name).filter(Boolean).join(', '))}${et.hosts.length > 1 ? ` · ${et.assignment === 'round_robin' ? 'round robin' : 'first available'}` : ''}</div>
           <div class="small muted" style="margin-top:6px">${et.bookings_30d} booked in 30 days</div></div>
-          <div class="foot"><div class="row" style="gap:2px"><button class="btn btn-link btn-sm" data-copy="${esc(pageUrl(et.slug))}">Copy link</button><button class="btn btn-link btn-sm" data-embed-et="${et.id}">Embed</button></div>
+          <div class="foot"><div class="row" style="gap:2px"><button class="btn btn-link btn-sm" data-copy="${esc(pageUrl(et.slug))}">Copy link</button><button class="btn btn-link btn-sm" data-embed-et="${et.id}">Embed</button>${d.can_create ? `<button class="btn btn-link btn-sm" data-clone-et="${et.id}" title="${d.personal_only ? 'Make a page of your own that starts as a copy of this one: same steps, look and rules, with you taking the calls.' : 'Make a switched-off copy of this page to start a new one from.'}">Clone</button>` : ''}</div>
           <div class="row" style="gap:4px"><a class="btn btn-ghost btn-sm" href="/b/${esc(slug)}/${esc(et.slug)}" target="_blank">Preview</a>${et.can_edit ? `<a class="btn btn-ghost btn-sm" href="#/event-types/${et.id}">Edit</a>` : ''}</div></div></div>`).join('')}</div>`
         : `<div class="panel"><div class="empty-state"><h3>No call types yet</h3>${d.can_create ? '<a class="btn btn-primary" href="#/event-types/new">Create one</a>' : ''}</div></div>`}`;
     },
     mount(root) {
-      root.addEventListener('click', (e) => {
+      root.addEventListener('click', async (e) => {
+        const cl = e.target.closest('[data-clone-et]');
+        if (cl) {
+          cl.disabled = true;
+          try {
+            const copy = await A.guard(() => api('POST', `/event-types/${cl.dataset.cloneEt}/clone`, {}), A.cache.et.personal_only ? 'Your own copy is made. It is off until you switch it on.' : 'Copy made. It is off until you switch it on.');
+            A.cache.et = null;
+            if (copy && copy.id) A.go(`#/event-types/${copy.id}`);
+          } finally { cl.disabled = false; }
+          return;
+        }
         const b = e.target.closest('[data-embed-et]');
         if (!b) return;
         const et = (A.cache.et.event_types || []).find((x) => x.id === Number(b.dataset.embedEt));
@@ -69,8 +79,8 @@
       // refuses the save either way, so say it here instead of after they have filled the form in.
       if (isNew ? !d.can_create : !src.can_edit) {
         return `<div class="topbar"><div><a href="#/event-types" class="small">← Booking pages</a><h1 style="margin-top:6px">${isNew ? 'New call type' : esc(src.name)}</h1></div></div>
-          <div class="panel"><div class="warn-box"><b>${isNew ? 'Only senior staff and admins can create booking pages.' : d.can_create ? 'This page is not one of yours.' : 'Only admins can change this page.'}</b>
-            <p style="margin:8px 0 0">${isNew ? 'An admin sets who is senior staff on People.' : d.can_create ? 'You can change the pages you created. An admin looks after the rest.' : 'You can still copy its link from Booking pages.'}</p></div></div>`;
+          <div class="panel"><div class="warn-box"><b>${isNew ? 'Only senior staff and admins can create booking pages.' : src.owner_locked && src.owner_user_id === A.me.user.id ? 'An admin has locked this page.' : d.can_create ? 'This page is not one of yours.' : 'Only admins can change this page.'}</b>
+            <p style="margin:8px 0 0">${isNew ? 'An admin sets who is senior staff on People.' : src.owner_locked && src.owner_user_id === A.me.user.id ? 'It still takes bookings and you can still copy its link from Booking pages. Ask an admin if something on it needs to change.' : d.can_create ? 'You can change the pages you created, or use Clone on Booking pages to start your own from this one. An admin looks after the rest.' : 'You can still copy its link from Booking pages.'}</p></div></div>`;
       }
       const et = (A.editing = JSON.parse(JSON.stringify(src)));
       // A page someone made for themselves: they are its one host.
@@ -123,6 +133,12 @@
             ${A.field('Team', A.select('team_id', et.team_id || '', Object.assign({ '': 'No team' }, Object.fromEntries((d.teams || []).map((t) => [t.id, t.name])))))}
             <p class="small muted" style="margin:6px 0 0">Add or rename these on <a href="#/org">Teams &amp; types</a>.</p>
           </div>
+          ${personal ? '' : `<div class="panel" id="owner"><h2>Whose page this is</h2><p class="desc">A company page is yours to run and shows on the company's list of pages. Someone's own page is theirs to hand out: only they take its calls, it is left off the company's list, and they can change it themselves while they are Senior staff. You can change anything on it either way.</p>
+            ${A.field('Belongs to', A.select('owner_user_id', et.owner_user_id || '', Object.assign({ '': 'The company' }, Object.fromEntries(d.members.map((m) => [m.id, m.name])))))}
+            <div data-lock-row style="margin-top:10px${et.owner_user_id ? '' : ';display:none'}">${A.toggle('owner_locked', !!et.owner_locked, 'Lock it: only admins can change or delete this page')}
+              <p class="help" style="margin:6px 0 0">Use this when you have set the page the way it has to stay. Its owner can still hand out the link.</p></div>
+            <p class="help" data-owner-note style="margin:8px 0 0;display:none">Saving makes this person the only one who takes this page's calls.</p>
+          </div>`}
         </div></div>`;
     },
     mount(root, p) {
@@ -130,6 +146,13 @@
       // old link, say - and then there is nothing here to wire up.
       if (!$('#place-list', root)) return;
       const et = A.editing;
+      // Whose page it is: the lock only means something on someone's own page, and handing the page
+      // to a new person changes who takes its calls, which is worth saying before Save.
+      const ownerSel = $('#owner [data-bind="owner_user_id"]', root);
+      if (ownerSel) ownerSel.addEventListener('change', () => {
+        $('[data-lock-row]', root).style.display = ownerSel.value ? '' : 'none';
+        $('[data-owner-note]', root).style.display = ownerSel.value && String(ownerSel.value) !== String(et.owner_user_id || '') ? '' : 'none';
+      });
       // A page that never defined a list offers one way: the location_type it has always had.
       if (!Array.isArray(et.location_options) || !et.location_options.length) {
         et.location_options = [{ id: 'default', type: et.location_type || 'phone', label: '', note: '', value: et.location_value || '' }];
@@ -281,7 +304,8 @@
         }
         if (e.target.closest('[data-add-step]')) { et.steps.push({ key: '', type: 'questions', title: 'A few more details', subtitle: '', questions: [{ id: '', label: 'Your question', type: 'text', options: [], required: false }] }); renderSteps(); }
         if (e.target.closest('[data-save]')) {
-          const body = Object.assign({}, A.collect($('#basics', root)), A.collect($('#limits', root)), A.collect($('#hosts', root)), A.collect($('#filing', root)));
+          const body = Object.assign({}, A.collect($('#basics', root)), A.collect($('#limits', root)), A.collect($('#hosts', root)), A.collect($('#filing', root)), $('#owner', root) ? A.collect($('#owner', root)) : {});
+          if (body.owner_user_id === '') body.owner_user_id = null;
           body.location_options = et.location_options;
           body.always_invite = invitees.map((p) => ({ name: p.name.trim(), email: p.email.trim() })).filter((p) => p.name || p.email);
           body.location_type = (et.location_options[0] || {}).type || 'phone';
