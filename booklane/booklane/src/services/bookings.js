@@ -181,7 +181,11 @@ async function sendBookingEmails(kind, booking, { oldHost, notifyCustomer = true
   });
   if (kind !== 'reassigned' || notifyCustomer) await sendGuestEmails(kind, b, guests);
   // A handoff only concerns the two people involved, not the whole team inbox.
-  const team = new Set(kind === 'reassigned' ? [] : B.teamEmails(business));
+  // Booked, moved and cancelled calls go to the person the call is with. The team inbox (the
+  // admins, unless the company listed other addresses) only hears about them when the company asks
+  // for that, or when the booking has no host to tell.
+  const hostOnly = business.settings.notifications.booking_emails_to !== 'team' && !!(host?.email || oldHost?.email);
+  const team = new Set(kind === 'reassigned' || hostOnly ? [] : B.teamEmails(business));
   if (host?.email) team.add(host.email);
   if (oldHost?.email) team.add(oldHost.email);
   // The always-invited are on the event itself, so they hear about it whatever the team setting is.
