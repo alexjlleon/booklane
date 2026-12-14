@@ -998,6 +998,37 @@ async function sendHostChecks({ now = Date.now() } = {}) {
   return { sent };
 }
 
+// The same question on the host's phone, for anyone with the app: no setting to switch on and no
+// mobile number needed. Tapping it opens the four answers in the app. Each host can turn it off
+// on their account page. A company that also has the text switched on gets both; either answers it.
+const OUTCOME_PUSH_AFTER_MIN = 5;
+async function sendOutcomePushes({ now = Date.now() } = {}) {
+  const PUSH = require('./push');
+  let sent = 0;
+  const rows = db.all(`SELECT b.*, u.timezone host_tz, u.is_resource FROM bookings b JOIN users u ON u.id = b.host_user_id
+    JOIN businesses z ON z.id = b.business_id
+    WHERE z.suspended_at IS NULL AND b.status = 'confirmed' AND b.outcome IS NULL AND b.outcome_push_at IS NULL AND b.end_utc <= ? AND b.end_utc >= ?`,
+  new Date(now - OUTCOME_PUSH_AFTER_MIN * 60000).toISOString(), new Date(now - HOST_CHECK_WINDOW_MS).toISOString());
+  for (const b of rows) {
+    const business = B.byId(b.business_id);
+    const cfg = (business.settings || {}).host_check || {};
+    const after = (cfg.enabled ? int(cfg.after_min, 10, 0, 720) : OUTCOME_PUSH_AFTER_MIN) * 60000;
+    const tz = b.host_tz || business.timezone;
+    // Not yet due, or it is the middle of the host's night (a later run asks in the morning).
+    if (Date.parse(b.end_utc) + after > now || holdForQuietHours(now, tz) > now) continue;
+    if (!db.run('UPDATE bookings SET outcome_push_at = ? WHERE id = ? AND outcome_push_at IS NULL', new Date(now).toISOString(), b.id).changes) continue;
+    if (b.is_resource) continue;
+    const who = String(b.name || b.email || 'the customer').trim().slice(0, 40);
+    const r = await PUSH.notifyUsers([b.host_user_id], 'outcomes', {
+      title: 'How did it go?',
+      body: `Your ${T.formatTime(Date.parse(b.start_utc), tz)} call with ${who}. Tap to say whether they booked.`,
+      url: `/app#/bookings?scope=past&ask=${b.id}`,
+    });
+    sent += r.sent;
+  }
+  return { sent };
+}
+
 /** 'booked', 'not_booked', 'no_show', 'invalid' or null, from a host's reply. */
 function hostAnswerOf(body) {
   const t = String(body || '').trim().toLowerCase().replace(/[.!]+$/, '').replace(/\s+/g, ' ');
@@ -1345,7 +1376,11 @@ module.exports = {
   VARIABLES, TRIGGERS, contextFor, meetingNoun, prettyLocation, timeWithZone, render, matches, hydrateAutomation, dueAt, holdForQuietHours,
   scheduleFor, cancelQueued, rescheduleQueued, processDue, sendOne, isOptedOut, noteOptOut, backfillOptOuts,
   noteBooked, bookedSince, backfillBooked, logReplyRoutes,
+<<<<<<< Updated upstream
   refreshUntouchedCopies, sendHostChecks, handleHostReply, hostAnswerOf, hostCheckText, answerHostCheck, hostCheckByToken, OUTCOME_LABEL, setOutcome, OUTCOMES, alertTeamOfReply,
+=======
+  refreshUntouchedCopies, sendHostChecks, sendOutcomePushes, handleHostReply, hostAnswerOf, hostCheckText, setOutcome, OUTCOMES, alertTeamOfReply,
+>>>>>>> Stashed changes
   recordSmsStatus, reconcileSmsStatuses, smsHealth, logSmsHealth, smsText,
   twilioSummary, sharedTwilioAccounts, claimSharedTwilio, noteTwilioAccountNames,
   preview, sampleContext, sendTest, describeTiming, handleInboundSms,

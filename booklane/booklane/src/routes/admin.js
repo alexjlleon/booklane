@@ -642,6 +642,14 @@ module.exports = function adminRoutes(app) {
     return { ok: true, status: out.status, outcome: out.outcome || null };
   });
 
+  // The one call an after-call notification is asking about, for the question the app shows.
+  app.get('/api/admin/bookings/:id/outcome', (req) => {
+    requireRole('host')(req);
+    const bk = ownBooking(req);
+    const et = db.get('SELECT name FROM event_types WHERE id = ?', bk.event_type_id);
+    return { id: bk.id, name: bk.name || bk.email || '', event_name: (et || {}).name || 'Call', start_utc: bk.start_utc, status: bk.status,
+      outcome: bk.outcome || (bk.status === 'no_show' ? 'no_show' : null), started: Date.parse(bk.start_utc) <= Date.now() };
+  });
   // How the call went: booked on the call, showed up but not booked yet, or no-show (null clears).
   // Starts the matching follow-up automations and cancels ones meant for a different outcome.
   app.post('/api/admin/bookings/:id/outcome', (req) => {

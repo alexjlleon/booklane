@@ -6,13 +6,16 @@
 //   bookings - the host of a call: booked, moved, cancelled, or passed to them
 //   leads    - whoever gets contract-request alerts
 //   replies  - whoever gets "a customer texted back" alerts
-// Each person can switch any of the three off on their account page. Sending never throws and never
+// Two more are only for the phone, and only for the host of the call:
+//   reminders - a call of theirs is about to start
+//   outcomes  - a call of theirs has ended: how did it go? Tapping it opens the question in the app
+// Each person can switch any of them off on their account page. Sending never throws and never
 // holds up the thing that caused it.
 const db = require('../db');
 const push = require('../lib/push');
 const { clampStr } = require('../lib/util');
 
-const CATEGORIES = ['bookings', 'leads', 'replies'];
+const CATEGORIES = ['bookings', 'leads', 'replies', 'reminders', 'outcomes'];
 const PLATFORMS = ['ios', 'android'];
 
 function prefsOf(user) {

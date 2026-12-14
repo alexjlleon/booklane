@@ -361,6 +361,10 @@ for (const sql of [
   // deleted_from is what it was before; deleting it again from the Deleted tab removes the row.
   'ALTER TABLE bookings ADD COLUMN deleted_at TEXT',
   'ALTER TABLE bookings ADD COLUMN deleted_from TEXT',
+  // Phone notifications to the host: the "starting soon" reminder and the after-call "how did it
+  // go?" question. Each goes out once per booking; moving the call lets them go out again.
+  'ALTER TABLE bookings ADD COLUMN host_push_reminder_at TEXT',
+  'ALTER TABLE bookings ADD COLUMN outcome_push_at TEXT',
   // Whether a text actually arrived: Twilio's final word on it, and its error code when it did not.
   'ALTER TABLE sms_log ADD COLUMN error_code TEXT',
   'ALTER TABLE sms_log ADD COLUMN status_at TEXT',

@@ -366,8 +366,30 @@
     return r;
   }
 
+  // The after-call question, as its own screen: what a "How did it go?" notification opens.
+  const OUTCOME_HELP = { booked: 'They are a client now', not_booked: 'Follow-ups carry on', no_show: 'They did not turn up', invalid: 'Already a client, or the wrong department' };
+  async function askOutcome(id, done) {
+    let b;
+    try { b = await api('GET', `/bookings/${id}/outcome`); } catch (e) { return A.toast(e.message, true); }
+    if (!b.started || !['confirmed', 'no_show'].includes(b.status)) return;
+    A.drawer(`<div class="drawer-head"><div><div class="small muted">${esc(b.event_name)} · ${esc(A.dt(b.start_utc))}</div><h2>How did it go${b.name ? ` with ${esc(b.name)}` : ''}?</h2></div><button class="icon-x" data-close-drawer aria-label="Close">&times;</button></div>
+      <div class="panel stack">
+        ${Object.entries(OUTCOMES).map(([k, [label]]) => `<button type="button" class="btn ${k === b.outcome ? 'btn-primary' : 'btn-ghost'}" data-pick-outcome="${k}" style="display:block;width:100%;text-align:left;padding:14px 16px;white-space:normal"><b>${label}</b><br><span class="small" style="opacity:.75">${OUTCOME_HELP[k]}</span></button>`).join('')}
+        <button type="button" class="btn btn-ghost btn-sm" data-close-drawer>Answer later</button>
+      </div>`, (el) => {
+      el.addEventListener('click', async (ev) => {
+        const pick = ev.target.closest('[data-pick-outcome]');
+        if (!pick) return;
+        const all = Array.from(el.querySelectorAll('[data-pick-outcome]'));
+        all.forEach((x) => { x.disabled = true; });
+        try { await setOutcome(id, pick.dataset.pickOutcome); A.closeDrawer(); if (done) done(); }
+        catch (err) { all.forEach((x) => { x.disabled = false; }); }
+      });
+    });
+  }
+
   A.bookingActions = {
-    reschedule, cancel, setNoShow, handoff, outcomeControl, setOutcome, messages,
+    reschedule, cancel, setNoShow, handoff, outcomeControl, setOutcome, askOutcome, messages,
     /** Wire the outcome picker (a change event, not a click). Returns true when it handled it. */
     handleChange(e, done) {
       const o = e.target.closest('[data-outcome]');

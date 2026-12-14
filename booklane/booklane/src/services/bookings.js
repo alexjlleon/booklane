@@ -359,7 +359,7 @@ async function rescheduleBooking(booking, startIso, tz, { anyTime = false, resto
     if (!anyTime) assertFree(et, hostId, startMs, endMs, booking.id);
     // Back on as a fresh call: no reason, no outcome, and the after-call question can be asked again.
     if (restore) db.run("UPDATE bookings SET status = 'confirmed', cancel_reason = NULL, outcome = NULL, outcome_at = NULL, deleted_at = NULL, deleted_from = NULL, host_check_sent_at = NULL, host_check_answer = NULL WHERE id = ?", booking.id);
-    db.run("UPDATE bookings SET start_utc = ?, end_utc = ?, host_user_id = ?, invitee_tz = ?, external_events = '[]', reminder_sent_at = NULL WHERE id = ?",
+    db.run("UPDATE bookings SET start_utc = ?, end_utc = ?, host_user_id = ?, invitee_tz = ?, external_events = '[]', reminder_sent_at = NULL, host_push_reminder_at = NULL, outcome_push_at = NULL WHERE id = ?",
       new Date(startMs).toISOString(), new Date(endMs).toISOString(), hostId, T.isValidTz(tz) ? tz : booking.invitee_tz, booking.id);
   });
   for (const ext of restore ? [] : oldExternal) await calendars.deleteEvent(ext);
@@ -501,4 +501,28 @@ async function sendReminders() {
   }
 }
 
-module.exports = { createBooking, cancelBooking, deleteBookings, rescheduleBooking, overlapping, reassignBooking, addGuests, removeGuest, guestsAllowed, guestsOf, alwaysOf, sanitizeInvitees, MAX_ALWAYS, nounOf, MAX_GUESTS, sendReminders, hydrateEt, bookingPayload, bookingView, validateContact };
+// The host's phone, shortly before each of their calls. Not for a call booked in the last few
+// minutes: "New call booked" has only just landed on the same phone.
+const HOST_REMINDER_MS = 15 * 60000;
+async function sendHostReminders({ now = Date.now() } = {}) {
+  const due = db.all(`SELECT b.*, u.is_resource, u.timezone host_tz FROM bookings b JOIN users u ON u.id = b.host_user_id
+    WHERE b.status = 'confirmed' AND b.host_push_reminder_at IS NULL AND b.start_utc > ? AND b.start_utc <= ?`,
+  new Date(now).toISOString(), new Date(now + HOST_REMINDER_MS).toISOString());
+  let sent = 0;
+  for (const b of due) {
+    // Claim it first, so an overlapping run can never remind twice.
+    if (!db.run('UPDATE bookings SET host_push_reminder_at = ? WHERE id = ? AND host_push_reminder_at IS NULL', new Date(now).toISOString(), b.id).changes) continue;
+    if (b.is_resource || Date.parse(b.created_at.replace(' ', 'T') + 'Z') > now - 10 * 60000) continue;
+    const { et, business } = bookingView(b);
+    const mins = Math.max(1, Math.round((Date.parse(b.start_utc) - now) / 60000));
+    const r = await PUSH.notifyUsers([b.host_user_id], 'reminders', {
+      title: `${cap(nounOf(et))} in ${mins} minute${mins === 1 ? '' : 's'}`,
+      body: [`${b.name || b.email || 'Someone'} · ${et?.name || 'Call'} · ${T.formatTime(Date.parse(b.start_utc), b.host_tz || business.timezone)}`, b.location].filter(Boolean).join(' · '),
+      url: `/app#/bookings?focus=${b.id}`,
+    });
+    sent += r.sent;
+  }
+  return { sent };
+}
+
+module.exports = { sendHostReminders, createBooking, cancelBooking, deleteBookings, rescheduleBooking, overlapping, reassignBooking, addGuests, removeGuest, guestsAllowed, guestsOf, alwaysOf, sanitizeInvitees, MAX_ALWAYS, nounOf, MAX_GUESTS, sendReminders, hydrateEt, bookingPayload, bookingView, validateContact };

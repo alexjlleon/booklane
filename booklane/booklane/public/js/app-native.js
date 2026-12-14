@@ -60,7 +60,12 @@
         if (url && /^\/app(#|$|\/)/.test(url)) { if (location.pathname === '/app' && url.startsWith('/app#')) location.hash = url.slice(4); else location.href = url; }
       });
       // A notification while the app is open: show it as a toast instead of the system banner.
-      P.PushNotifications.addListener('pushNotificationReceived', (n) => { if (A && A.toast) A.toast([n.title, n.body].filter(Boolean).join(': ')); });
+      // The after-call question is the exception: with the app already open there is nothing to tap, so it opens itself.
+      P.PushNotifications.addListener('pushNotificationReceived', (n) => {
+        const url = n && n.data && n.data.url;
+        if (url && /^\/app#\/bookings\?scope=past&ask=\d+$/.test(url) && location.pathname === '/app' && !document.querySelector('.drawer-back')) { location.hash = url.slice(4); return; }
+        if (A && A.toast) A.toast([n.title, n.body].filter(Boolean).join(': '));
+      });
     }
 
     /** Ask for permission (only when `ask`), then register. Resolves to the permission state. */

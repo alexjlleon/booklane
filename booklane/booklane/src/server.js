@@ -203,8 +203,10 @@ async function runJobs() {
   try {
     await L.processAbandoned();
     await BK.sendReminders();
+    await BK.sendHostReminders();
     await MSG.processDue();
     await MSG.sendHostChecks();
+    await MSG.sendOutcomePushes();
     await MSG.reconcileSmsStatuses();
     // Refreshes every calendar sign-in every few hours and emails about any that need reconnecting.
     await CAL_HEALTH.run();

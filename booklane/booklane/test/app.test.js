@@ -3789,7 +3789,7 @@ test('phone app: devices register, get booking notifications, and are dropped wh
     await req('POST', '/api/admin/push/devices', { platform: 'ios', token: good }, { cookie });
     let state = (await req('GET', '/api/admin/push', null, { cookie })).data;
     assert.equal(state.devices.length, 3);
-    assert.deepEqual(state.prefs, { bookings: true, leads: true, replies: true });
+    assert.deepEqual(state.prefs, { bookings: true, leads: true, replies: true, reminders: true, outcomes: true });
 
     // A customer books: the host's phones hear about it, and the dead one is forgotten.
     const day = nextWeekday(4);

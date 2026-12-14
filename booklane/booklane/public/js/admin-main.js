@@ -154,7 +154,7 @@
   }
 
   // Which phones get notifications, and what about. Phones sign themselves up from inside the app.
-  const PUSH_KINDS = [['bookings', 'My calls', 'Booked, moved, cancelled, or passed to me'], ['leads', 'Contract requests', 'When I am on the contract-request alert list'], ['replies', 'Customer texts', 'When I am on the text-replies alert list']];
+  const PUSH_KINDS = [['bookings', 'My calls', 'Booked, moved, cancelled, or passed to me'], ['leads', 'Contract requests', 'When I am on the contract-request alert list'], ['replies', 'Customer texts', 'When I am on the text-replies alert list'], ['reminders', 'Starting soon', '15 minutes before each of my calls'], ['outcomes', 'How did it go?', 'After each of my calls, to mark whether they booked']];
   async function renderPush(host) {
     let d;
     try { d = await api('GET', '/push'); } catch (e) { host.innerHTML = `<h2>Phone notifications</h2><p class="desc">${esc(e.message)}</p>`; return; }
@@ -447,6 +447,12 @@
         A.bookingActions.handle(e, () => A.render());
       });
       root.addEventListener('change', (e) => { A.bookingActions.handleChange(e, () => A.render()); });
+      // Arrived from a "How did it go?" notification: ask straight away. The address loses the
+      // question first, so closing it or coming back to this tab does not ask again.
+      if (q.ask && /^\d+$/.test(q.ask)) {
+        history.replaceState(null, '', `#/bookings?scope=past${filter()}`);
+        A.bookingActions.askOutcome(Number(q.ask), () => A.render());
+      }
       if ((q.scope || 'upcoming') === 'deleted') pick.mount(root, '/bookings/delete', 'They are removed completely and cannot be brought back.');
       else pick.mount(root, '/bookings/delete', 'The customer is not told. Any still on a calendar are taken off it. You can bring them back from the Deleted tab.', true);
       root.addEventListener('change', (e) => {
