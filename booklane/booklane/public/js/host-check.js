@@ -13,10 +13,10 @@
 
   const call = D.call, biz = D.business, noun = call.noun || 'call';
   const CHOICES = [
-    ['booked', 'They booked', `Booked on the ${noun}. No more follow-ups chasing them.`],
-    ['not_booked', 'Showed up, not booked yet', 'Starts the follow-ups for people still deciding.'],
-    ['no_show', 'No-show', `They missed the ${noun}. Starts the "sorry we missed you" follow-ups.`],
-    ['invalid', `Not a valid ${noun}`, 'Already a client, or meant for another department. No follow-ups.'],
+    ['booked', 'Booked', `They booked on the ${noun}. No more follow-ups chasing them.`],
+    ['not_booked', 'Not booked', 'They showed up but have not booked yet. Starts the follow-ups for people still deciding.'],
+    ['no_show', `Missed ${noun}`, 'They did not show up. Starts the "sorry we missed you" follow-ups.'],
+    ['invalid', 'Wrong department', `Not a sales ${noun}: meant for another department, or already a client. No follow-ups.`],
   ];
   const LABEL = Object.fromEntries(CHOICES.map(([k, l]) => [k, l]));
   let outcome = call.outcome, busy = null, error = null, note = null, changing = !call.outcome;
