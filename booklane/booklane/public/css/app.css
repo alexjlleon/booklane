@@ -581,3 +581,12 @@ body.form-page.is-embed.has-custom-bg { background-color: var(--bg); }
 .guest-list li span { overflow-wrap: anywhere; }
 .guest-add { display: flex; gap: 8px; }
 .guest-add .input { flex: 1; min-width: 0; }
+
+/* The host's one-tap answer to "how did the call go?" */
+.hc-choices { display: grid; gap: 10px; margin-top: 6px; }
+.hc-choice { display: flex; flex-direction: column; gap: 3px; text-align: left; width: 100%; min-height: 64px; padding: 14px 16px; border-radius: 12px; border: 1.5px solid var(--line); background: var(--surface); color: inherit; font: inherit; cursor: pointer; }
+.hc-choice:hover, .hc-choice:focus-visible { border-color: var(--brand); outline: none; }
+.hc-choice.on { border-color: var(--brand); background: rgba(var(--brand-rgb), .07); }
+.hc-choice:disabled { opacity: .6; cursor: default; }
+.hc-label { font-weight: 700; font-size: 16px; }
+.hc-hint { font-size: 13px; color: var(--muted); }
