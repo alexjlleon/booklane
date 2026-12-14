@@ -1376,11 +1376,7 @@ module.exports = {
   VARIABLES, TRIGGERS, contextFor, meetingNoun, prettyLocation, timeWithZone, render, matches, hydrateAutomation, dueAt, holdForQuietHours,
   scheduleFor, cancelQueued, rescheduleQueued, processDue, sendOne, isOptedOut, noteOptOut, backfillOptOuts,
   noteBooked, bookedSince, backfillBooked, logReplyRoutes,
-<<<<<<< Updated upstream
-  refreshUntouchedCopies, sendHostChecks, handleHostReply, hostAnswerOf, hostCheckText, answerHostCheck, hostCheckByToken, OUTCOME_LABEL, setOutcome, OUTCOMES, alertTeamOfReply,
-=======
-  refreshUntouchedCopies, sendHostChecks, sendOutcomePushes, handleHostReply, hostAnswerOf, hostCheckText, setOutcome, OUTCOMES, alertTeamOfReply,
->>>>>>> Stashed changes
+  refreshUntouchedCopies, sendHostChecks, sendOutcomePushes, handleHostReply, hostAnswerOf, hostCheckText, answerHostCheck, hostCheckByToken, OUTCOME_LABEL, setOutcome, OUTCOMES, alertTeamOfReply,
   recordSmsStatus, reconcileSmsStatuses, smsHealth, logSmsHealth, smsText,
   twilioSummary, sharedTwilioAccounts, claimSharedTwilio, noteTwilioAccountNames,
   preview, sampleContext, sendTest, describeTiming, handleInboundSms,
