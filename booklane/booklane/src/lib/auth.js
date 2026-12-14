@@ -30,13 +30,23 @@ function loadSession(req) {
   let memberships = db.all("SELECT m.role, COALESCE(m.level, 'staff') level, b.id, b.name, b.slug FROM memberships m JOIN businesses b ON b.id = m.business_id WHERE m.user_id = ? AND m.status = 'active' ORDER BY b.name", user.id);
   if (s.impersonator_id) {
     // Acting as a teammate is limited to the one business it was started from, and only lasts while
-    // the admin is still an admin there and the teammate is still on the team.
-    const imp = db.get('SELECT id, name, email FROM users WHERE id = ?', s.impersonator_id);
-    const stillAdmin = imp && db.get("SELECT 1 x FROM memberships WHERE user_id = ? AND business_id = ? AND status = 'active' AND role IN ('owner','admin')", imp.id, s.business_id);
+    // the admin is still an admin there (or a super admin) and the teammate is still on the team.
+    const imp = db.get('SELECT id, name, email, is_super_admin FROM users WHERE id = ?', s.impersonator_id);
+    const stillAdmin = imp && (imp.is_super_admin || db.get("SELECT 1 x FROM memberships WHERE user_id = ? AND business_id = ? AND status = 'active' AND role IN ('owner','admin')", imp.id, s.business_id));
     memberships = memberships.filter((x) => x.id === s.business_id);
     if (!stillAdmin || !memberships.length) { db.run('DELETE FROM sessions WHERE token = ?', t); return; }
-    req.impersonator = imp;
+    req.impersonator = { id: imp.id, name: imp.name, email: imp.email };
     user.is_super_admin = 0;
+  } else if (user.is_super_admin) {
+    // A super admin has every right everywhere: an owner's rights in each company they are on,
+    // whatever their role there says, and in any other company they open (from Companies, or by
+    // being on that company's own domain). `visiting` marks a company they are not on the team of.
+    memberships = memberships.map((x) => ({ ...x, member_role: x.role, role: 'owner' }));
+    for (const id of new Set([s.business_id, req.hostBusiness && req.hostBusiness.id])) {
+      if (!id || memberships.some((x) => x.id === id)) continue;
+      const b = db.get('SELECT id, name, slug FROM businesses WHERE id = ?', id);
+      if (b) memberships.push({ role: 'owner', level: 'staff', id: b.id, name: b.name, slug: b.slug, visiting: true });
+    }
   }
   req.session = s;
   req.user = user;
@@ -88,11 +98,12 @@ function requireRole(min = 'host') {
   };
 }
 
-// Whoever runs Availvo itself, as opposed to the owner of one company on it.
+// Super admins run Availvo itself, as opposed to one company on it. The first account ever made is
+// one; a super admin can make others (Companies screen). Stored as users.is_super_admin.
 const isPlatformAdmin = (user) => !!(user && user.is_super_admin);
 function requirePlatformAdmin(req) {
   requireAuth(req);
-  if (!isPlatformAdmin(req.user)) throw new HttpError(403, 'Only the Availvo platform admin can do that');
+  if (!isPlatformAdmin(req.user)) throw new HttpError(403, 'Only an Availvo super admin can do that');
 }
 
 module.exports = { startActingAs, stopActingAs, actorName, ACT_AS_TTL, createSession, destroySession, loadSession, requireAuth, requireRole, requirePlatformAdmin, isPlatformAdmin, ROLE_RANK, COOKIE };

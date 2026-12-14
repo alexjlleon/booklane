@@ -231,7 +231,12 @@ module.exports = function adminRoutes(app) {
   app.get('/api/admin/auth/me', (req) => { requireAuth(req); return meResponse(req); });
   app.post('/api/admin/auth/switch', (req) => {
     requireAuth(req);
-    const m = req.memberships.find((x) => x.id === Number(req.body?.business_id));
+    let m = req.memberships.find((x) => x.id === Number(req.body?.business_id));
+    // A super admin can open any company on the platform. The company's activity log says so.
+    if (!m && isPlatformAdmin(req.user)) {
+      m = B.byId(int(req.body?.business_id, 0));
+      if (m) B.logActivity(m.id, null, 'team', `${req.user.name} opened this company as an Availvo super admin`);
+    }
     if (!m) throw new HttpError(403, 'Not a member of that business');
     db.run('UPDATE sessions SET business_id = ? WHERE token = ?', m.id, req.session.token);
     return { ok: true };
@@ -246,7 +251,7 @@ module.exports = function adminRoutes(app) {
     if (!target || target.is_resource) throw new HttpError(404, 'Team member not found');
     if (target.status !== 'active') throw new HttpError(422, `${target.name} has not accepted their invite yet, so there is no account to log in to.`);
     if (target.role === 'owner' && req.membership.role !== 'owner') throw new HttpError(403, 'Only an owner can log in as an owner.');
-    if (target.is_super_admin) throw new HttpError(403, 'The Availvo platform admin cannot be logged in as.');
+    if (target.is_super_admin) throw new HttpError(403, 'An Availvo super admin cannot be logged in as.');
     db.run('INSERT INTO admin_access_log (business_id, actor_id, target_id, action, detail) VALUES (?,?,?,?,?)', bid(req), req.user.id, uid, 'login', 'Logged in as them');
     B.logActivity(bid(req), null, 'team', `${req.user.name} logged in as ${target.name}`);
     startActingAs(req, res, uid);
@@ -364,10 +369,46 @@ module.exports = function adminRoutes(app) {
       db.run('UPDATE businesses SET access = ? WHERE id = ?', body.access, b.id);
     }
     if (body.suspended !== undefined) {
-      if (bool(body.suspended) && req.memberships.some((m) => m.id === b.id)) throw new HttpError(422, 'You cannot suspend a company you belong to');
+      if (bool(body.suspended) && req.memberships.some((m) => m.id === b.id && !m.visiting)) throw new HttpError(422, 'You cannot suspend a company you belong to');
       db.run(`UPDATE businesses SET suspended_at = ${bool(body.suspended) ? "datetime('now')" : 'NULL'} WHERE id = ?`, b.id);
     }
     return { ok: true, companies: ACCOUNTS.listCompanies() };
+  });
+
+  // ---------- Super admins: people with every right, in every company ----------
+  // Giving or taking this away asks for the password again, so a laptop left open is not enough.
+  const confirmPassword = (req) => {
+    authLimit(req);
+    const me = db.get('SELECT password_hash FROM users WHERE id = ?', req.user.id);
+    if (!verifyPassword(String((req.body || {}).password || ''), me.password_hash)) throw new HttpError(422, 'That password is wrong', { password: 'Wrong password' });
+  };
+  app.get('/api/admin/platform/super-admins', (req) => {
+    requirePlatformAdmin(req);
+    return { super_admins: ACCOUNTS.listSuperAdmins(req.user.id) };
+  });
+  app.post('/api/admin/platform/super-admins', async (req) => {
+    requirePlatformAdmin(req);
+    const email = String((req.body || {}).email || '').trim();
+    if (!isEmail(email)) throw new HttpError(422, 'Enter their email', { email: 'Enter a valid email' });
+    confirmPassword(req);
+    const u = db.get('SELECT id, name, email, password_hash, email_verified, is_super_admin, COALESCE(is_resource,0) is_resource FROM users WHERE email = ?', email);
+    if (!u || u.is_resource) throw new HttpError(404, 'Nobody has an Availvo login with that email. They need an account first: invite them on People, or have them sign up.', { email: 'No account with this email' });
+    if (u.is_super_admin) throw new HttpError(409, `${u.name} is already a super admin`);
+    if (u.password_hash === '!') throw new HttpError(422, `${u.name} has not accepted their invite yet, so there is no login to give this to.`);
+    if (!u.email_verified) throw new HttpError(422, `${u.name} has not confirmed their email yet.`);
+    db.run('UPDATE users SET is_super_admin = 1 WHERE id = ?', u.id);
+    await ACCOUNTS.tellSuperAdmins(req.user, u, true);
+    return { ok: true, super_admins: ACCOUNTS.listSuperAdmins(req.user.id) };
+  });
+  app.post('/api/admin/platform/super-admins/:id/remove', async (req) => {
+    requirePlatformAdmin(req);
+    confirmPassword(req);
+    const u = db.get('SELECT id, name, email FROM users WHERE id = ? AND is_super_admin = 1', int(req.params.id, 0));
+    if (!u) throw new HttpError(404, 'That person is not a super admin');
+    if (db.get('SELECT COUNT(*) c FROM users WHERE is_super_admin = 1').c <= 1) throw new HttpError(422, 'Availvo needs at least one super admin. Make someone else one first.');
+    db.run('UPDATE users SET is_super_admin = 0 WHERE id = ?', u.id);
+    await ACCOUNTS.tellSuperAdmins(req.user, u, false);
+    return { ok: true, super_admins: ACCOUNTS.listSuperAdmins(req.user.id) };
   });
 
   // ---------- Business ----------
@@ -1003,7 +1044,7 @@ module.exports = function adminRoutes(app) {
       if (!db.get("SELECT 1 FROM memberships WHERE user_id = ? AND business_id = ? AND status = 'active'", uid, bid(req))) throw new HttpError(404, 'Team member not found');
       const outside = db.get(`SELECT 1 FROM memberships t WHERE t.user_id = ? AND t.status = 'active' AND NOT EXISTS (
         SELECT 1 FROM memberships mine WHERE mine.user_id = ? AND mine.business_id = t.business_id AND mine.status = 'active' AND mine.role IN ('owner','admin'))`, uid, req.user.id);
-      if (outside && req.method !== 'GET') throw new HttpError(403, 'This person also works with another business, so only they can change their hours');
+      if (outside && req.method !== 'GET' && !isPlatformAdmin(req.user)) throw new HttpError(403, 'This person also works with another business, so only they can change their hours');
     }
     return db.get('SELECT id, name, email, timezone FROM users WHERE id = ?', uid);
   }
@@ -1104,7 +1145,7 @@ module.exports = function adminRoutes(app) {
       if (m.role === 'owner' && req.membership.role !== 'owner') throw new HttpError(403, "Only an owner can change an owner's calendars");
       const outside = db.get(`SELECT 1 x FROM memberships t WHERE t.user_id = ? AND t.status = 'active' AND NOT EXISTS (
         SELECT 1 FROM memberships mine WHERE mine.user_id = ? AND mine.business_id = t.business_id AND mine.status = 'active' AND mine.role IN ('owner','admin'))`, uid, req.user.id);
-      if (outside) throw new HttpError(403, `${m.name} also works with another business, so only they can change their calendars`);
+      if (outside && !isPlatformAdmin(req.user)) throw new HttpError(403, `${m.name} also works with another business, so only they can change their calendars`);
     }
     return m;
   }
@@ -1926,7 +1967,7 @@ module.exports = function adminRoutes(app) {
   // ---------- Team ----------
   app.get('/api/admin/team', (req) => {
     requireRole('host')(req);
-    return db.all("SELECT u.id, u.name, u.email, u.phone, u.timezone, m.role, m.status, COALESCE(m.level, 'staff') level FROM users u JOIN memberships m ON m.user_id = u.id WHERE m.business_id = ? AND COALESCE(u.is_resource,0) = 0 ORDER BY m.status, u.name", bid(req)).map((m) => ({ ...m, has_hours: !!db.get('SELECT 1 FROM availability_rules WHERE user_id = ?', m.id), calendars: db.all('SELECT provider, account_email FROM calendar_connections WHERE user_id = ?', m.id), teams: ORG.teamsOf(bid(req), m.id) }));
+    return db.all("SELECT u.id, u.name, u.email, u.phone, u.timezone, m.role, m.status, COALESCE(m.level, 'staff') level, u.is_super_admin super_admin FROM users u JOIN memberships m ON m.user_id = u.id WHERE m.business_id = ? AND COALESCE(u.is_resource,0) = 0 ORDER BY m.status, u.name", bid(req)).map((m) => ({ ...m, has_hours: !!db.get('SELECT 1 FROM availability_rules WHERE user_id = ?', m.id), calendars: db.all('SELECT provider, account_email FROM calendar_connections WHERE user_id = ?', m.id), teams: ORG.teamsOf(bid(req), m.id) }));
   });
   app.post('/api/admin/team', async (req) => {
     requireRole('admin')(req);
