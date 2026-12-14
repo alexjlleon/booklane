@@ -4,6 +4,8 @@ body.admin { background: #f4f2ee; --brand: #5b3df5; --brand-rgb: 91,61,245; }
 .sidebar { background: #16131f; color: #d8d4e4; padding: 18px 12px; display: flex; flex-direction: column; gap: 4px; position: sticky; top: 0; height: 100vh; overflow-y: auto; }
 .brand-row { display: flex; align-items: center; gap: 10px; padding: 6px 10px 16px; color: #fff; font-weight: 800; font-size: 17px; }
 .brand-row .logo-mark { width: 30px; height: 30px; border-radius: 9px; margin: 0; }
+/* The same three lines as the tab icon, so the box is not an empty square. */
+body.admin .logo-mark { background-image: url("data:image/svg+xml,%3Csvg%20xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg'%20viewBox%3D'0%200%2064%2064'%3E%3Cpath%20d%3D'M18%2022h28M18%2032h28M18%2042h16'%20stroke%3D'white'%20stroke-width%3D'6'%20stroke-linecap%3D'round'%20fill%3D'none'%2F%3E%3C%2Fsvg%3E"); background-size: 100% 100%; }
 .biz-switch { margin: 0 4px 14px; }
 .biz-switch select { width: 100%; background: #221e2e; color: #fff; border: 1px solid #332d44; border-radius: 10px; padding: 9px 10px; font-weight: 600; }
 .nav-sec { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: #7f7991; padding: 14px 12px 6px; font-weight: 700; }
@@ -42,6 +44,16 @@ table.t { width: 100%; border-collapse: collapse; font-size: 14px; }
 .t tr.click { cursor: pointer; }
 .t tr.click:hover td { background: #faf9f7; }
 .t .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* A table marked "stack" turns each row into a small card on a phone, so nothing runs off the side. */
+@media (max-width: 640px) {
+  table.t.stack, .t.stack thead, .t.stack tbody { display: block; width: 100%; }
+  .t.stack tr { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 12px 20px; border-bottom: 1px solid var(--line); }
+  .t.stack tr.day { background: #faf9f7; padding: 8px 20px; }
+  .t.stack th, .t.stack td { display: block; padding: 0 !important; border: 0; width: auto !important; min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+  .t.stack td:empty { display: none; }
+  .t.stack td:nth-last-child(-n+3) { flex: 1 1 100%; }
+  .t.stack td.num { display: flex; flex-wrap: wrap; gap: 6px; text-align: left; white-space: normal !important; }
+}
 .pill { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 700; padding: 3px 9px; border-radius: 99px; background: #eee; color: #444; white-space: nowrap; }
 .pill.partial { background: #fff4e5; color: #8a4b00; }
 .pill.booked, .pill.signed, .pill.won, .pill.confirmed, .pill.synced { background: #e6f6ee; color: #17744a; }
@@ -293,6 +305,17 @@ html.in-app .sidebar { padding-top: calc(18px + env(safe-area-inset-top)); paddi
 html.in-app .main { padding-bottom: calc(60px + env(safe-area-inset-bottom)); }
 html.in-app body:not(:has(.mobile-bar)) { padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom); }
 html.in-app { -webkit-tap-highlight-color: transparent; }
+/* Some phones keep a strip down one side as well (the fold-out iPhone puts its camera and clock
+   there). Each side is read on its own, because usually only one of them has anything in it. */
+html.in-app .mobile-bar { padding-left: calc(16px + env(safe-area-inset-left)); padding-right: calc(16px + env(safe-area-inset-right)); }
+html.in-app .sidebar { padding-left: calc(12px + env(safe-area-inset-left)); }
+html.in-app .main { margin-left: env(safe-area-inset-left); margin-right: env(safe-area-inset-right); }
+html.in-app .drawer-back { padding-left: env(safe-area-inset-left); padding-right: env(safe-area-inset-right); }
+html.in-app body:not(:has(.mobile-bar)) { padding-left: env(safe-area-inset-left); padding-right: env(safe-area-inset-right); }
+/* iPhone zooms the whole page in when a field's text is under 16px, and leaves it zoomed. */
+html.in-app .input, html.in-app .select, html.in-app .textarea { font-size: 16px; }
+/* iPhone also enlarges text by itself inside wide tables and after the screen changes size. */
+html.in-app { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 
 /* Logged in as a teammate: impossible to miss, on every screen. */
 .acting-bar { position: sticky; top: 0; z-index: 40; display: flex; align-items: center; justify-content: space-between; gap: 14px; background: #2b1d7a; color: #fff; border-radius: 12px; padding: 12px 16px; margin-bottom: 18px; box-shadow: 0 6px 20px -8px rgba(43,29,122,.6); }

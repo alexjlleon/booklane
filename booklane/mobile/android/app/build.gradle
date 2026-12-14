@@ -17,8 +17,13 @@ android {
             ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
-    // Release signing comes from the upload keystore Codemagic holds (CM_KEYSTORE_* variables).
-    // A local build with none of those set just produces an unsigned release.
+    // Release signing. On Codemagic it comes from the upload keystore held there (CM_KEYSTORE_* variables).
+    // On your own machine it comes from android/keystore.properties (see keystore.properties.example),
+    // which is never committed. With neither, a local build just produces an unsigned release.
+    def keystoreProps = new Properties()
+    def keystorePropsFile = rootProject.file("keystore.properties")
+    if (keystorePropsFile.exists()) keystorePropsFile.withInputStream { keystoreProps.load(it) }
+    def hasReleaseKey = System.getenv("CM_KEYSTORE_PATH") || keystoreProps["storeFile"]
     signingConfigs {
         release {
             if (System.getenv("CM_KEYSTORE_PATH")) {
@@ -26,12 +31,17 @@ android {
                 storePassword System.getenv("CM_KEYSTORE_PASSWORD")
                 keyAlias System.getenv("CM_KEY_ALIAS")
                 keyPassword System.getenv("CM_KEY_PASSWORD")
+            } else if (keystoreProps["storeFile"]) {
+                storeFile file(keystoreProps["storeFile"].replaceFirst("^~", System.getProperty("user.home")))
+                storePassword keystoreProps["storePassword"]
+                keyAlias keystoreProps["keyAlias"]
+                keyPassword keystoreProps["keyPassword"] ?: keystoreProps["storePassword"]
             }
         }
     }
     buildTypes {
         release {
-            if (System.getenv("CM_KEYSTORE_PATH")) signingConfig signingConfigs.release
+            if (hasReleaseKey) signingConfig signingConfigs.release
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
         }
