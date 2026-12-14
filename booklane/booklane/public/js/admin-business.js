@@ -164,7 +164,7 @@
   // ---------- Team ----------
   // ---------- Log in as a teammate ----------
   A.canActAs = (person) => isAdmin() && person && person.id !== A.me.user.id && (person.status || 'active') === 'active'
-    && (person.role !== 'owner' || A.me.business.role === 'owner') && !A.me.acting_as;
+    && (person.role !== 'owner' || A.me.business.role === 'owner') && !person.super_admin && !A.me.acting_as;
   A.loginAs = async (id, name) => {
     if (!confirm(`Log in as ${name}?\n\nYou will see Availvo exactly as they do and can change their hours, booking pages and calls. Everything you change is recorded under your name, and they can see it on their Account page. It ends by itself after 2 hours, or press "Back to my account".`)) return;
     await A.guard(() => api('POST', `/team/${id}/login-as`, {}));
@@ -254,7 +254,7 @@
       const rows = await api('GET', '/team');
       return `<div class="topbar"><div><h1>People</h1><div class="sub">Who can take calls or manage this business. Group them into teams on <a href="#/org">Teams &amp; types</a>. Level decides who gets sales calls: 3 or more services go to Senior staff, 2 to Junior staff, 1 to Staff, stepping down a level when nobody is free. Senior staff can also create booking pages of their own, with their own link to hand out.</div></div></div>
         <div class="stack"><div class="panel" style="padding-bottom:6px"><div class="table-wrap"><table class="t"><thead><tr><th>Person</th><th>Role</th><th>Level</th><th>Teams</th><th>Setup</th><th></th></tr></thead><tbody>
-          ${rows.map((m) => `<tr><td><b>${esc(m.name)}</b>${m.id === A.me.user.id ? ' <span class="small muted">(you)</span>' : ''}${m.status === 'invited' ? ' <span class="pill partial">Invite pending</span>' : ''}<div class="small muted">${esc(m.email)}</div>
+          ${rows.map((m) => `<tr><td><b>${esc(m.name)}</b>${m.id === A.me.user.id ? ' <span class="small muted">(you)</span>' : ''}${m.status === 'invited' ? ' <span class="pill partial">Invite pending</span>' : ''}${m.super_admin ? ' <span class="pill booked" title="Can do anything, in every company on Availvo">Super admin</span>' : ''}<div class="small muted">${esc(m.email)}</div>
               ${isAdmin() ? `<input class="input btn-sm" style="margin-top:4px;max-width:190px" type="tel" data-phone="${m.id}" value="${esc(m.phone || '')}" placeholder="Mobile number" title="For the after-call text asking how the call went">` : (m.phone ? `<div class="small muted">${esc(m.phone)}</div>` : '')}</td>
             <td>${isAdmin() ? `<select class="select btn-sm" data-role="${m.id}" style="width:auto">${['host', 'admin', 'owner'].map((r) => `<option ${m.role === r ? 'selected' : ''}>${r}</option>`).join('')}</select>` : A.pill(m.role)}</td>
             <td>${isAdmin() ? `<select class="select btn-sm" data-level="${m.id}" style="width:auto" title="Decides who gets sales calls by how many services were picked">${[['senior', 'Senior staff'], ['junior', 'Junior staff'], ['staff', 'Staff']].map(([v, l]) => `<option value="${v}" ${(m.level || 'staff') === v ? 'selected' : ''}>${l}</option>`).join('')}</select>` : `<span class="small">${esc({ senior: 'Senior staff', junior: 'Junior staff' }[m.level] || 'Staff')}</span>`}</td>

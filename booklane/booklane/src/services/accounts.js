@@ -95,7 +95,7 @@ function deletionPlan(userId) {
     WHERE m.user_id = ? AND m.role = 'owner' AND m.status = 'active' ORDER BY b.name`, userId, userId, userId);
   return {
     email: user.email,
-    blocked: user.is_super_admin ? 'This is the Availvo platform admin account, which runs the whole platform. It cannot be deleted from here.' : null,
+    blocked: user.is_super_admin ? 'This is an Availvo super admin account, which runs the whole platform. It cannot be deleted from here. Another super admin has to take that off it first (Companies).' : null,
     companies_deleted: owned.filter((b) => !b.other_owners).map(({ id, name, other_people, bookings, leads }) => ({ id, name, other_people, bookings, leads })),
     companies_kept: owned.filter((b) => b.other_owners).map(({ id, name }) => ({ id, name }))
       .concat(db.all("SELECT b.id, b.name FROM businesses b JOIN memberships m ON m.business_id = b.id WHERE m.user_id = ? AND m.role != 'owner' AND m.status = 'active' ORDER BY b.name", userId)),
@@ -170,4 +170,23 @@ function listCompanies() {
     ORDER BY b.id DESC`).map((c) => ({ ...c, texting: require('./messaging').twilioSummary(c.id) }));
 }
 
-module.exports = { consume, sendVerification, sendReset, markVerified, listCompanies, deletionPlan, deleteAccount, issueHandoff };
+const listSuperAdmins = (meId) => db.all('SELECT id, name, email FROM users WHERE is_super_admin = 1 ORDER BY id').map((u) => ({ ...u, you: u.id === meId }));
+
+/** Who can do everything never changes quietly: the person, and every other super admin, get an email. */
+async function tellSuperAdmins(actor, target, granted) {
+  const safe = (s) => String(s || '').replace(/[<>&]/g, '');
+  const others = db.all('SELECT email FROM users WHERE is_super_admin = 1 AND id NOT IN (?, ?)', actor.id, target.id).map((r) => r.email);
+  const mails = [{
+    to: target.email, subject: granted ? `You are now a super admin on ${brand.name}` : `You are no longer a super admin on ${brand.name}`,
+    html: layout(brand, granted
+      ? { heading: 'You are now a super admin', body: `<p>${safe(actor.name)} gave your login every right on ${safe(brand.name)}: every company, every setting, and the Companies screen.</p>`, cta: { url: `${baseUrl()}/app#/companies`, label: 'Open Companies' }, footer: 'Treat this login with care. If you did not expect this, tell them.' }
+      : { heading: 'You are no longer a super admin', body: `<p>${safe(actor.name)} took the super admin rights off your login. Your own companies are unchanged.</p>` }),
+  }];
+  if (others.length) mails.push({
+    to: others, subject: `${target.name} ${granted ? 'is now' : 'is no longer'} a super admin on ${brand.name}`,
+    html: layout(brand, { heading: `${safe(target.name)} ${granted ? 'is now' : 'is no longer'} a super admin`, body: rows([['Who', `${target.name} (${target.email})`], ['Changed by', `${actor.name} (${actor.email})`]]), cta: { url: `${baseUrl()}/app#/companies`, label: 'See super admins' } }),
+  });
+  for (const m of mails) { try { await sendEmail(m); } catch (e) { console.error('[super admin email]', e.message); } }
+}
+
+module.exports = { listSuperAdmins, tellSuperAdmins, consume, sendVerification, sendReset, markVerified, listCompanies, deletionPlan, deleteAccount, issueHandoff };
