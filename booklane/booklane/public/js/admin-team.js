@@ -168,6 +168,59 @@
     });
   }
 
+  // The team enters a booking themselves: the page, who it is with, the customer, and any day and
+  // time. Nothing here is limited to the page's open times.
+  async function create(done) {
+    let opts;
+    try { opts = await A.guard(() => api('GET', '/booking-options')); } catch { return; }
+    const pages = opts.pages || [];
+    if (!pages.length) return A.toast('You are not on any booking page yet. Ask an admin to add you to one.', true);
+    const tz = A.tz();
+    const today = new Date().toLocaleDateString('en-CA', { timeZone: tz });
+    A.drawer(`<div class="drawer-head"><div><div class="small muted">Bookings</div><h2>New booking</h2></div><button class="icon-x" data-close-drawer aria-label="Close">&times;</button></div>
+      <form id="new-booking" class="panel stack">
+        ${A.field('Booking page', `<select class="select" name="event_type_id">${pages.map((p) => `<option value="${p.id}">${esc(p.name)} (${p.duration_min} min)${p.active ? '' : ', switched off'}</option>`).join('')}</select>`)}
+        <div data-host-wrap>${A.field('With', '<select class="select" name="host_user_id"></select>')}</div>
+        <div class="row" style="gap:8px;flex-wrap:wrap"><div style="flex:1 1 140px">${A.field('First name', '<input class="input" name="first_name" required autocomplete="off">')}</div><div style="flex:1 1 140px">${A.field('Last name', '<input class="input" name="last_name" autocomplete="off">')}</div></div>
+        ${A.field('Email', '<input class="input" type="email" name="email" required autocomplete="off">', 'Their confirmation and reminders go here.')}
+        ${A.field('Mobile number', '<input class="input" type="tel" name="phone" autocomplete="off">', 'Optional. Needed for text reminders.')}
+        <div class="row" style="gap:8px;flex-wrap:wrap"><div style="flex:1 1 140px">${A.field('Date', `<input class="input" type="date" name="date" min="${today}" required>`)}</div><div style="flex:1 1 140px">${A.field('Time', '<input class="input" type="time" name="time" step="300" required>')}</div></div>
+        ${A.field('Note', '<textarea class="textarea" rows="2" name="note" placeholder="Optional. Only your team sees this."></textarea>')}
+        <p class="small" data-new-note hidden></p>
+        <div class="help">Times in ${esc(tz)}. Any day and time works, including ones customers are not offered. The customer gets the usual confirmation, invite and reminders.</div>
+        <div class="row between"><button type="button" class="btn btn-ghost" data-close-drawer>Never mind</button><button type="submit" class="btn btn-primary" data-save>Book it</button></div>
+      </form>`, (el) => {
+      const form = $('#new-booking', el), pageSel = $('[name="event_type_id"]', el), hostSel = $('[name="host_user_id"]', el), note = $('[data-new-note]', el), save = $('[data-save]', el);
+      let overlapOk = false;
+      const calm = () => { overlapOk = false; note.hidden = true; save.textContent = 'Book it'; };
+      const hosts = () => {
+        const page = pages.find((p) => String(p.id) === pageSel.value) || pages[0];
+        hostSel.innerHTML = page.hosts.map((h) => `<option value="${h.id}" ${h.id === opts.me ? 'selected' : ''}>${esc(h.name)}</option>`).join('');
+        $('[data-host-wrap]', el).hidden = page.hosts.length < 2;
+      };
+      hosts();
+      pageSel.addEventListener('change', () => { hosts(); calm(); });
+      ['host_user_id', 'date', 'time'].forEach((n) => $(`[name="${n}"]`, el).addEventListener('input', calm));
+      form.addEventListener('submit', async (ev) => {
+        ev.preventDefault();
+        const body = Object.fromEntries(new FormData(form).entries());
+        body.tz = tz; body.overlap_ok = overlapOk;
+        save.disabled = true;
+        try {
+          await api('POST', '/bookings', body);
+          A.toast('Booked. The customer has been emailed.');
+          A.closeDrawer(); done();
+        } catch (err) {
+          save.disabled = false;
+          if (err.status === 409 && err.details && err.details.overlap) {
+            overlapOk = true; note.hidden = false; note.textContent = `${err.message} Press the button again to book it there anyway.`;
+            save.textContent = 'Book it there anyway';
+          } else A.toast(err.message, true);
+        }
+      });
+    });
+  }
+
   // Also used to bring a cancelled or deleted call back: same picker, a different endpoint.
   function reschedule(id, done, { restore = false } = {}) {
     const verb = restore ? 'Bring it back' : 'Move the call';
@@ -389,7 +442,7 @@
   }
 
   A.bookingActions = {
-    reschedule, cancel, setNoShow, handoff, outcomeControl, setOutcome, askOutcome, messages,
+    create, reschedule, cancel, setNoShow, handoff, outcomeControl, setOutcome, askOutcome, messages,
     /** Wire the outcome picker (a change event, not a click). Returns true when it handled it. */
     handleChange(e, done) {
       const o = e.target.closest('[data-outcome]');
@@ -401,6 +454,7 @@
     /** Wire the buttons any meeting list uses. Returns true when it handled the click. */
     handle(e, done) {
       const rs = e.target.closest('[data-resched]'); if (rs) { reschedule(Number(rs.dataset.resched), done); return true; }
+      if (e.target.closest('[data-new-booking]')) { create(done); return true; }
       const rb = e.target.closest('[data-restore]'); if (rb) { reschedule(Number(rb.dataset.restore), done, { restore: true }); return true; }
       const ho = e.target.closest('[data-handoff]'); if (ho) { handoff(Number(ho.dataset.handoff), done); return true; }
       const c = e.target.closest('[data-cancel]'); if (c) { cancel(Number(c.dataset.cancel), done); return true; }

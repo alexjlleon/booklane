@@ -2368,6 +2368,51 @@ test('an admin can move anyone\'s call to a real open time, and the reminders mo
   assert.equal((await req('GET', `/booking/${bk.token}`)).status, 200, "the customer's link works again");
 });
 
+test('the team can enter a whole booking themselves, at any day and time', async () => {
+  const page = db.get("SELECT * FROM event_types WHERE business_id = (SELECT id FROM businesses WHERE slug = ?) AND kind != 'session' AND id IN (SELECT event_type_id FROM event_type_hosts) ORDER BY id", bizSlug);
+  const hostsOn = db.all('SELECT user_id FROM event_type_hosts WHERE event_type_id = ?', page.id).map((r) => r.user_id);
+  const opts = await req('GET', '/api/admin/booking-options', null, { cookie: ownerCookie });
+  assert.equal(opts.status, 200);
+  const mine = opts.data.pages.find((p) => p.id === page.id);
+  assert.ok(mine, 'the page is offered');
+  assert.deepEqual(mine.hosts.map((h) => h.id).sort(), [...hostsOn].sort(), 'an admin can book for anyone on the page');
+  assert.ok(!opts.data.pages.some((p) => db.get('SELECT kind FROM event_types WHERE id = ?', p.id).kind === 'session'), 'sessions are not offered');
+
+  const day = T.addDays(T.utcToZoned(Date.now(), 'America/Chicago').date, 9);
+  const iso = new Date(T.zonedToUtc(day, 4 * 60 + 45, 'America/Chicago')).toISOString();
+  const body = { event_type_id: page.id, host_user_id: hostsOn[0], first_name: 'Walk', last_name: 'Inn', email: 'walk.inn@example.com', phone: '7135550144', date: day, time: '04:45', tz: 'America/Chicago', note: 'Came by the office' };
+  const made = await req('POST', '/api/admin/bookings', body, { cookie: ownerCookie });
+  assert.equal(made.status, 200, JSON.stringify(made.data));
+  const row = db.get('SELECT * FROM bookings WHERE id = ?', made.data.id);
+  assert.equal(row.start_utc, iso, 'a time no customer is offered');
+  assert.equal(row.host_user_id, hostsOn[0]);
+  assert.equal(row.status, 'confirmed');
+  assert.equal(row.name, 'Walk Inn');
+  assert.ok(row.lead_id, 'it has a lead like any other booking');
+  assert.equal(db.get('SELECT status FROM leads WHERE id = ?', row.lead_id).status, 'booked');
+  assert.match(row.answers, /Came by the office/);
+  await new Promise((r) => setTimeout(r, 50));
+  assert.ok(db.get("SELECT COUNT(*) c FROM email_log WHERE to_addr = 'walk.inn@example.com'").c >= 1, 'the customer gets the confirmation');
+  assert.ok((await req('GET', '/api/admin/bookings?scope=upcoming', null, { cookie: ownerCookie })).data.some((b) => b.id === row.id));
+
+  // On top of that same call: asks first, then goes through on the second press.
+  const again = { ...body, email: 'second@example.com', first_name: 'Second' };
+  const warn = await req('POST', '/api/admin/bookings', again, { cookie: ownerCookie });
+  assert.equal(warn.status, 409);
+  assert.equal(warn.data.details.overlap, true);
+  assert.equal(db.get("SELECT COUNT(*) c FROM bookings WHERE email = 'second@example.com'").c, 0);
+  assert.equal((await req('POST', '/api/admin/bookings', { ...again, overlap_ok: true }, { cookie: ownerCookie })).status, 200);
+
+  // Refused: no name or email, a time that has passed, a page that is not theirs, someone not on the page.
+  assert.equal((await req('POST', '/api/admin/bookings', { ...body, email: 'nope', time: '06:00' }, { cookie: ownerCookie })).status, 422);
+  assert.equal((await req('POST', '/api/admin/bookings', { ...body, first_name: '', time: '06:00' }, { cookie: ownerCookie })).status, 422);
+  assert.equal((await req('POST', '/api/admin/bookings', { ...body, date: '2020-01-01' }, { cookie: ownerCookie })).status, 422);
+  assert.equal((await req('POST', '/api/admin/bookings', { ...body, event_type_id: 99999999 }, { cookie: ownerCookie })).status, 422);
+  assert.equal((await req('POST', '/api/admin/bookings', { ...body, host_user_id: 99999999, time: '06:00' }, { cookie: ownerCookie })).status, 422);
+  const stranger = await signup('new-booking-other@test.dev', 'Elsewhere Co');
+  assert.equal((await req('POST', '/api/admin/bookings', body, { cookie: stranger })).status, 422, "another company cannot book on this one's page");
+});
+
 test('a host can pass their own call to a free teammate on the same page, at the same time', async () => {
   require('../src/lib/security').resetRateLimits();
   const bizId = db.get('SELECT id FROM businesses WHERE slug = ?', bizSlug).id;
