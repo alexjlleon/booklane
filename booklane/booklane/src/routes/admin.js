@@ -701,6 +701,38 @@ module.exports = function adminRoutes(app) {
     return new Date(startMs).toISOString();
   };
 
+  // New booking, made by the team: which pages this person may book on, and for whom. Admins can
+  // book for anyone on a page; everyone else only for themselves, on pages they are a host of.
+  const bookablePages = (req) => db.all("SELECT * FROM event_types WHERE business_id = ? AND COALESCE(kind, '') != 'session' ORDER BY sort, id", bid(req)).map((row) => {
+    const hosts = S.hostsFor(row.id).filter((h) => isAdmin(req) || h.id === req.user.id).map((h) => ({ id: h.id, name: h.name }));
+    return { id: row.id, name: row.name, duration_min: row.duration_min, active: !!row.active, hosts };
+  }).filter((p) => p.hosts.length);
+  app.get('/api/admin/booking-options', (req) => {
+    requireRole('host')(req);
+    return { pages: bookablePages(req), me: req.user.id };
+  });
+
+  // The team enters a whole booking themselves, at any day and time (not only the page's open
+  // times). The customer gets the usual confirmation and the page's automations, as if they had
+  // booked it. Landing on another of the host's calls needs a second press, like "any other time".
+  app.post('/api/admin/bookings', async (req) => {
+    requireRole('host')(req);
+    const body = req.body || {};
+    const page = bookablePages(req).find((p) => p.id === int(body.event_type_id, 0));
+    if (!page) throw new HttpError(422, 'Pick a booking page.');
+    const hostId = int(body.host_user_id, 0) || (page.hosts.length === 1 ? page.hosts[0].id : (page.hosts.find((h) => h.id === req.user.id) || {}).id);
+    if (!page.hosts.some((h) => h.id === hostId)) throw new HttpError(isAdmin(req) ? 422 : 403, isAdmin(req) ? 'Pick who the booking is with.' : 'You can only make bookings for yourself.');
+    const contact = { first_name: body.first_name, last_name: body.last_name, email: body.email, phone: body.phone };
+    if (!String(contact.first_name || '').trim() || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(String(contact.email || '').trim())) throw new HttpError(422, "Add the customer's name and a valid email.");
+    const start = anyTimeStart(req, { event_type_id: page.id, host_user_id: hostId, id: 0 });
+    const business = B.byId(bid(req));
+    const et = BK.hydrateEt(db.get('SELECT * FROM event_types WHERE id = ?', page.id));
+    const lead = L.createLead(business, { source: 'booking', eventTypeId: et.id });
+    const note = String(body.note || '').trim();
+    const booking = await BK.createBooking({ business, et, startIso: start, tz: business.timezone, contact, answers: note ? { 'Note from the team': note } : {}, lead, byTeam: { hostId, by: actorName(req) } });
+    return { ok: true, id: booking.id, start_utc: booking.start_utc, host_user_id: booking.host_user_id };
+  });
+
   // Put a cancelled or deleted call back on, at a new day and time. Same choices as moving one:
   // one of the page's open times, or any other time. The customer gets the rescheduled email and
   // invite with the new time, and reminders are queued for it.

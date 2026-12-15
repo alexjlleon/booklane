@@ -427,7 +427,7 @@
       };
       const msgs = (b) => ` <button class="btn btn-ghost btn-sm" data-msgs="${b.id}" title="What was sent and what is scheduled for this booking">Messages</button>`;
       return `<div class="topbar"><div><h1>Bookings</h1><div class="sub">Calls booked through your pages. Click a booking to see its emails and texts: sent, scheduled and skipped.</div></div>
-        <div class="tools">${isAdminRole && rows.length ? pick.bar('booking') : ''}<div class="seg">${['upcoming', 'past', 'cancelled', 'deleted'].map((s) => `<button data-scope="${s}" class="${s === scope ? 'on' : ''}">${A.label(s)}</button>`).join('')}</div>
+        <div class="tools"><button type="button" class="btn btn-primary btn-sm" data-new-booking>New booking</button>${isAdminRole && rows.length ? pick.bar('booking') : ''}<div class="seg">${['upcoming', 'past', 'cancelled', 'deleted'].map((s) => `<button data-scope="${s}" class="${s === scope ? 'on' : ''}">${A.label(s)}</button>`).join('')}</div>
         ${people.length ? `<select class="select" data-who style="width:auto"><option value="">Everyone</option><option value="mine" ${who === 'mine' ? 'selected' : ''}>Only mine</option>${people.map((m) => `<option value="${m.id}" ${String(who) === String(m.id) ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}</select>`
     : `<label class="toggle small"><input type="checkbox" data-mine ${q.mine ? 'checked' : ''}><span class="sw"></span><span>Only mine</span></label>`}</div></div>
         <div class="panel">${rows.length ? `<div class="table-wrap"><table class="t stack">${isAdminRole ? `<thead><tr>${pick.head()}<th colspan="5" class="small muted" style="font-weight:normal">Select all on this tab</th></tr></thead>` : ''}<tbody>${rows.map((b) => {

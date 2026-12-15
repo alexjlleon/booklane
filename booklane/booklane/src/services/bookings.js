@@ -226,23 +226,31 @@ function assertFree(et, hostId, startMs, endMs, excludeId = 0) {
   }
 }
 
-async function createBooking({ business, et, startIso, tz, contact = {}, answers = {}, guests, lead, quote, restrictHostIds, placeId, contactEt, countSteps }) {
+// `byTeam: { hostId }` is someone on the team entering the booking themselves: it goes to the
+// person they chose at whatever time they typed, so the page's open times, the contact step's
+// required fields and the host's calendar are not consulted. Only a name and an email are needed.
+async function createBooking({ business, et, startIso, tz, contact = {}, answers = {}, guests, lead, quote, restrictHostIds, placeId, contactEt, countSteps, byTeam }) {
   const startMs = Date.parse(startIso);
   if (!Number.isFinite(startMs)) throw new HttpError(400, 'Pick a valid time');
   if (!T.isValidTz(tz)) tz = business.timezone;
   // A routed booking is made on another page's calendar, but the person filled in this page's
   // contact step, so that is the one their details are checked against.
-  validateContact(contactEt || et, contact, business);
+  if (byTeam) {
+    const errors = {};
+    if (!String(contact.first_name || '').trim()) errors.first_name = 'Required';
+    if (!isEmail(contact.email)) errors.email = 'Enter a valid email';
+    if (Object.keys(errors).length) throw new HttpError(422, 'Add the customer\'s name and a valid email.', errors);
+  } else validateContact(contactEt || et, contact, business);
   const guestList = mergeGuests(guests, contact.email);
   // A page saved with a bad list should still take bookings, so a broken entry is dropped here.
   let always = [];
   try { always = sanitizeInvitees(et.settings?.always_invite).filter((p) => p.email !== String(contact.email).trim().toLowerCase()); } catch (e) { console.error('[always invite]', e.message); }
-  const hosts = await S.availableHostsAt(et, startMs, { restrictHostIds });
+  const hosts = byTeam ? [byTeam.hostId] : await S.availableHostsAt(et, startMs, { restrictHostIds });
   if (!hosts.length) throw new HttpError(409, 'Sorry, that time was just taken. Please pick another time.');
   // Counted from the questions the person actually answered: this page's, the page that routed
   // them here, or the custom form they came through.
   const servicesCount = S.servicesCount(countSteps || (contactEt || et).steps, answers);
-  const hostId = S.pickHost(et, hosts, { servicesCount });
+  const hostId = byTeam ? byTeam.hostId : S.pickHost(et, hosts, { servicesCount });
   const endMs = startMs + et.duration_min * 60000;
   const name = [contact.first_name, contact.last_name].map((x) => String(x || '').trim()).filter(Boolean).join(' ');
   const cleanAnswers = L.sanitizeAnswers(answers);
@@ -252,7 +260,7 @@ async function createBooking({ business, et, startIso, tz, contact = {}, answers
   const t = token(18);
 
   const bookingId = db.tx(() => {
-    assertFree(et, hostId, startMs, endMs);
+    if (!byTeam) assertFree(et, hostId, startMs, endMs);
     return db.run(`INSERT INTO bookings (business_id, event_type_id, host_user_id, lead_id, quote_id, token, start_utc, end_utc, invitee_tz, name, email, phone, location, place_id, answers, services_count, guests, always_invited)
       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, business.id, et.id, hostId, lead?.id, quote?.id, t, new Date(startMs).toISOString(), new Date(endMs).toISOString(), tz,
     clampStr(name, 160), String(contact.email).trim().toLowerCase(), clampStr(contact.phone, 40), PLACES.placeText(place, contact), place.id, JSON.stringify(cleanAnswers), servicesCount, JSON.stringify(guestList), JSON.stringify(always)).lastId;
@@ -270,7 +278,7 @@ async function createBooking({ business, et, startIso, tz, contact = {}, answers
   if (lead) {
     L.updateLead(lead, { contact, answers: cleanAnswers });
     L.setStatus(lead, 'booked', { complete: true });
-    B.logActivity(business.id, lead.id, 'booking', `Booked ${et.name} for ${T.formatDateTime(startMs, business.timezone)} with ${host?.name}`, { booking_id: bookingId });
+    B.logActivity(business.id, lead.id, 'booking', `${byTeam?.by ? `${byTeam.by} booked` : 'Booked'} ${et.name} for ${T.formatDateTime(startMs, business.timezone)} with ${host?.name}`, { booking_id: bookingId });
   }
   const booking = db.get('SELECT * FROM bookings WHERE id = ?', bookingId);
   // Queue the scheduled emails and texts for this booking. Never let a template mistake stop a
