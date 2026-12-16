@@ -4,7 +4,12 @@ const T = require('../lib/time');
 const calendars = require('./calendars');
 
 function hostsFor(eventTypeId) {
-  return db.all(`SELECT u.id, u.name, u.email, u.timezone FROM users u JOIN event_type_hosts h ON h.user_id = u.id WHERE h.event_type_id = ? ORDER BY u.id`, eventTypeId);
+  // Only people on the page's own company. Someone who is not on that team is never offered,
+  // whatever the host list says, so a call can never land with another company's person.
+  return db.all(`SELECT u.id, u.name, u.email, u.timezone FROM users u JOIN event_type_hosts h ON h.user_id = u.id
+    JOIN event_types e ON e.id = h.event_type_id
+    WHERE h.event_type_id = ? AND EXISTS (SELECT 1 FROM memberships m WHERE m.user_id = u.id AND m.business_id = e.business_id)
+    ORDER BY u.id`, eventTypeId);
 }
 
 function windowsFor(userId, dateStr, cache) {

@@ -331,6 +331,11 @@ function scheduleFor(booking, trigger, { now = Date.now() } = {}) {
   if (SALES_FOLLOW_UPS.includes(trigger) && bookedSince(booking, trigger)) return { queued: 0, skipped: [{ reason: 'they have booked' }] };
   const rows = db.all("SELECT * FROM message_automations WHERE business_id = ? AND active = 1 AND trigger = ? ORDER BY sort, id", booking.business_id, trigger).map(hydrateAutomation);
   if (!rows.length) return { queued: 0, skipped: [] };
+  const page = booking.event_type_id ? db.get('SELECT business_id FROM event_types WHERE id = ?', booking.event_type_id) : null;
+  if (page && page.business_id !== booking.business_id) {
+    console.error(`[isolation] nothing queued: booking ${booking.id} (company ${booking.business_id}) is on a page of company ${page.business_id}`);
+    return { queued: 0, skipped: [{ reason: 'the booking is on another company\'s page' }] };
+  }
   const ctx = contextFor(booking);
   const result = { queued: 0, skipped: [] };
 
@@ -494,6 +499,15 @@ async function sendOne(msg) {
   const booking = db.get('SELECT * FROM bookings WHERE id = ?', msg.booking_id);
   if (!a || !booking) {
     db.run("UPDATE scheduled_messages SET status = 'skipped', skip_reason = ? WHERE id = ?", 'the automation or booking was deleted', msg.id);
+    return 'skipped';
+  }
+  // One company's automation only ever writes to that company's own bookings. The queue is filled
+  // per company already; this is the last look before anything leaves, so a record that somehow
+  // joined two companies is stopped here and never reaches a customer.
+  const page = booking.event_type_id ? db.get('SELECT business_id FROM event_types WHERE id = ?', booking.event_type_id) : null;
+  if (a.business_id !== booking.business_id || msg.business_id !== booking.business_id || (page && page.business_id !== booking.business_id)) {
+    console.error(`[isolation] message ${msg.id} NOT sent: automation ${a.id} (company ${a.business_id}), booking ${booking.id} (company ${booking.business_id}), queued for company ${msg.business_id}`);
+    db.run("UPDATE scheduled_messages SET status = 'skipped', skip_reason = ? WHERE id = ?", 'it belongs to another company', msg.id);
     return 'skipped';
   }
   if (booking.status === 'deleted') {
@@ -746,10 +760,12 @@ const SMS_ERRORS = {
 const maskNumber = (n) => `...${String(n || '').replace(/\D/g, '').slice(-4)}`;
 
 /** One delivery report, from the webhook or from a lookup. Returns true when it changed anything. */
-function recordSmsStatus({ sid: providerSid, status, errorCode }) {
+function recordSmsStatus({ sid: providerSid, status, errorCode, businessId }) {
   const row = providerSid ? db.get("SELECT id, status, to_addr, business_id FROM sms_log WHERE provider_sid = ? AND direction = 'out' ORDER BY id DESC LIMIT 1", String(providerSid)) : null;
   const next = String(status || '').toLowerCase();
   if (!row || !next) return false;
+  // Reported by one company's Twilio account about another company's text: not ours to believe.
+  if (businessId && row.business_id && row.business_id !== businessId) { console.error(`[isolation] delivery report ignored: company ${businessId}'s account reported on a text of company ${row.business_id}`); return false; }
   // Reports can arrive out of order; a final answer is never replaced by "sent".
   if (SMS_FINAL.includes(row.status) && !SMS_FINAL.includes(next)) return false;
   const code = errorCode ? String(errorCode) : null;
@@ -780,7 +796,7 @@ async function reconcileSmsStatuses({ limit = 25 } = {}) {
       if (!sms.configured(r.business_id)) { db.run("UPDATE sms_log SET status_at = datetime('now') WHERE id = ?", r.id); continue; }
       const m = await sms.fetchMessage(r.business_id, r.provider_sid);
       db.run("UPDATE sms_log SET status_at = datetime('now') WHERE id = ?", r.id);
-      if (recordSmsStatus({ sid: r.provider_sid, status: m.status, errorCode: m.error_code })) changed++;
+      if (recordSmsStatus({ sid: r.provider_sid, status: m.status, errorCode: m.error_code, businessId: r.business_id })) changed++;
     } catch (e) {
       db.run("UPDATE sms_log SET status_at = datetime('now') WHERE id = ?", r.id);
     }
