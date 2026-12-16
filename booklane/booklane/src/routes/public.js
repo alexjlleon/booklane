@@ -275,13 +275,15 @@ module.exports = function publicRoutes(app) {
   app.post('/api/public/sms/status', (req, res) => {
     const params = req.rawBody ? Object.fromEntries(new URLSearchParams(req.rawBody)) : {};
     // Signed by the account that sent the text, so it is checked with that company's own token.
+    let businessId = null;
     try {
-      sms.verifyForAccount(sms.statusUrl(), params, req.headers['x-twilio-signature']);
+      businessId = sms.verifyForAccount(sms.statusUrl(), params, req.headers['x-twilio-signature']);
     } catch (e) {
       res.statusCode = 403;
       return res.text('', 'text/plain');
     }
-    try { MSG.recordSmsStatus({ sid: params.MessageSid, status: params.MessageStatus, errorCode: params.ErrorCode }); } catch (e) { console.error('[sms status]', e.message); }
+    // A report only ever updates a text of the company whose account sent it.
+    try { MSG.recordSmsStatus({ sid: params.MessageSid, status: params.MessageStatus, errorCode: params.ErrorCode, businessId }); } catch (e) { console.error('[sms status]', e.message); }
     return res.text('', 'text/plain');
   });
 

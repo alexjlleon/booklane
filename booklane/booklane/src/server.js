@@ -10,6 +10,7 @@ const calendars = require('./services/calendars');
 const L = require('./services/leads');
 const BK = require('./services/bookings');
 const MSG = require('./services/messaging');
+const ISOLATION = require('./services/isolation');
 const CATALOG_REPAIR = require('./services/catalog-repair');
 const CAL_HEALTH = require('./services/calendar-health');
 const db = require('./db');
@@ -229,6 +230,9 @@ if (require.main === module) {
   try { MSG.backfillOptOuts(); } catch (e) { console.error('[sms] opt-out catch-up', e.message); }
   try { const n = MSG.backfillBooked(); if (n) console.log(`[crm booked] ${n} contact detail(s) of booked customers remembered`); } catch (e) { console.error('[crm booked]', e.message); }
   MSG.logSmsHealth();
+  // Proof, in the log, that nothing stored joins two companies. Again once a day.
+  ISOLATION.log();
+  setInterval(() => ISOLATION.log(), 24 * 3600000).unref();
   MSG.logReplyRoutes().catch(() => {});
   MSG.noteTwilioAccountNames().then((n) => { if (n) MSG.logSmsHealth(); }).catch(() => {});
   http.createServer(app.handler).listen(port, () => {
