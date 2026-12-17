@@ -229,7 +229,7 @@ function assertFree(et, hostId, startMs, endMs, excludeId = 0) {
 // `byTeam: { hostId }` is someone on the team entering the booking themselves: it goes to the
 // person they chose at whatever time they typed, so the page's open times, the contact step's
 // required fields and the host's calendar are not consulted. Only a name and an email are needed.
-async function createBooking({ business, et, startIso, tz, contact = {}, answers = {}, guests, lead, quote, restrictHostIds, placeId, contactEt, countSteps, byTeam }) {
+async function createBooking({ business, et, startIso, tz, contact = {}, answers = {}, guests, lead, quote, restrictHostIds, placeId, contactEt, countSteps, byTeam, crmLead }) {
   const startMs = Date.parse(startIso);
   if (!Number.isFinite(startMs)) throw new HttpError(400, 'Pick a valid time');
   if (!T.isValidTz(tz)) tz = business.timezone;
@@ -289,6 +289,10 @@ async function createBooking({ business, et, startIso, tz, contact = {}, answers
   sendBookingEmails('created', booking).catch((e) => console.error('[booking email]', e));
   const payload = { booking: bookingPayload(booking), lead: lead ? L.leadPayload(db.get('SELECT * FROM leads WHERE id = ?', lead.id)) : null };
   sendWebhook(business, 'booking.created', payload, lead?.id).then(() => lead && sendWebhook(business, 'lead.completed', payload.lead, lead.id)).catch((e) => console.error('[webhook]', e));
+  // A call on a sales page is a sales lead for the CRM, whoever entered it. A form that booked it
+  // says for itself whether it is a sales form; planning pages are never sent.
+  const CRM = require('./crm-leads');
+  if (lead && (crmLead !== undefined ? crmLead : CRM.pageIsSales(et))) CRM.queue(business, lead, { kind: 'booking', booking });
   return booking;
 }
 

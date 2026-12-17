@@ -399,6 +399,13 @@ for (const sql of [
   'CREATE INDEX IF NOT EXISTS idx_email_log_booking ON email_log (booking_id)',
   'ALTER TABLE sms_log ADD COLUMN booking_id INTEGER',
   'ALTER TABLE sms_log ADD COLUMN kind TEXT',
+  // Sales leads sent to the company's CRM (services/crm-leads): when, as what, and how many tries.
+  'ALTER TABLE leads ADD COLUMN crm_sent_at TEXT',
+  'ALTER TABLE leads ADD COLUMN crm_kind TEXT',
+  'ALTER TABLE leads ADD COLUMN crm_booking_id INTEGER',
+  'ALTER TABLE leads ADD COLUMN crm_attempts INTEGER',
+  'ALTER TABLE leads ADD COLUMN crm_last_try TEXT',
+  'ALTER TABLE leads ADD COLUMN crm_dup_of INTEGER',
   'CREATE INDEX IF NOT EXISTS idx_sms_log_booking ON sms_log (booking_id)',
   // The link in the after-call text to the host: one tap answers how the call went. Replies to a
   // company's number may go to another app, so the answer cannot depend on a reply reaching us.
