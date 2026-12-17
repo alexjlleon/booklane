@@ -28,6 +28,8 @@ const FORM_SETTINGS = {
   notify: true,
   notify_emails: [],
   notify_phones: [],
+  // A sales form's submissions go to the company's CRM as leads. Off for forms existing customers fill in.
+  crm_lead: true,
 };
 
 /**
@@ -198,7 +200,7 @@ function bySlug(business, slug) {
 // The visitor's browser gets the wording only. Who is notified (staff addresses and mobile numbers)
 // never leaves the server.
 function publicCopy(f) {
-  const { notify, notify_emails, notify_phones, ...copy } = f.copy || formSettings(f);
+  const { notify, notify_emails, notify_phones, crm_lead, ...copy } = f.copy || formSettings(f);
   return copy;
 }
 
@@ -296,6 +298,7 @@ async function submit(business, form, body = {}) {
       answers: Object.assign({ form: f.name }, answers),
       lead,
       countSteps: f.steps,
+      crmLead: f.copy.crm_lead !== false,
     });
     B.logActivity(business.id, lead.id, 'form', `Booked through ${f.name}`, { form_id: f.id, booking_id: booking.id });
     // The booking sends its own emails to the host. People named on this form hear about it too.
@@ -309,6 +312,7 @@ async function submit(business, form, body = {}) {
   // A failure here must not cost the customer their thank-you, but it must not be silent either:
   // this email is how the team learns a lead exists.
   try { await notifyTeam(business, f, lead, contact, answers); } catch (e) { console.error('[form notify] failed for', business.slug, f.slug, e.message); }
+  if (f.copy.crm_lead !== false) require('./crm-leads').queue(business, lead, { kind: 'form', sourceName: f.name });
   return { kind: 'done', copy: publicCopy(f), redirect: f.copy.redirect_url || '' };
 }
 

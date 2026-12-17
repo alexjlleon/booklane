@@ -555,6 +555,8 @@
           `Leave blank to use the company's team emails${teamTo.length ? ` (now ${esc(teamTo.join(', '))})` : ''}.${x && x.shape && x.shape.schedules ? ' This form books a call, so the person the call is with already gets the booking email; anyone listed here gets a copy of the submission too.' : ''}`)}
         ${A.field('Text these mobile numbers (one per line)', `<textarea class="textarea" rows="2" data-bind="settings.notify_phones" data-type="lines" placeholder="(832) 555-0100">${esc(((x && x.copy.notify_phones) || []).join('\n'))}</textarea>`,
           canText ? "Each number gets a short text with the person's name, how to reach them and a link to the lead. Sent from this company's own texting number." : "Texting is not set up for this company yet, so these numbers will not get anything until it is (Settings, Integrations). Emails still send.")}
+        <label class="toggle"><input type="checkbox" data-bind="settings.crm_lead" ${(!x || x.copy.crm_lead !== false) ? 'checked' : ''}><span class="sw"></span><span>Sales form: send each submission to BoothBook as a lead</span></label>
+        <div class="help">Switch this off for forms your existing customers fill in, like planning forms. Needs the CRM connected on Settings, Integrations.</div>
       </div>`;
 
     A.drawer(`<div class="form-builder">

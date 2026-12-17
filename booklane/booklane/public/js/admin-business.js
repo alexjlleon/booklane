@@ -369,7 +369,7 @@
       // platform-wide; both have their own
       // save buttons, so they are filled in after paint rather than riding the settings form.
       providerHost = '<div id="provider-cards"></div><div id="crm-booked"></div>';
-      const events = ['lead.partial', 'lead.completed', 'booking.created', 'booking.cancelled', 'quote.submitted', 'contract.requested', 'callback.requested'];
+      const events = ['lead.sales', 'lead.partial', 'lead.completed', 'booking.created', 'booking.cancelled', 'quote.submitted', 'contract.requested', 'callback.requested'];
       body = `${providerHost}<div class="cols-even"><div class="panel"><h2>BoothBook</h2><p class="desc">Send contract requests to BoothBook as leads. BoothBook's API is invite only, so confirm the endpoint and field names with BoothBook support, then test here.</p>
         <div class="stack" style="margin-bottom:12px">${A.toggle('settings.integrations.boothbook.enabled', BB.enabled, 'Push contract requests to BoothBook')}</div>
         ${A.field('Endpoint URL', A.input('settings.integrations.boothbook.url', BB.url, 'placeholder="https://booking.yourdomain.com/api/…/leads"'))}
@@ -378,7 +378,7 @@
         ${A.field('Field mapping (our field → BoothBook field)', `<textarea class="textarea code" style="background:#16131f;color:#eee" rows="8" data-bind="settings.integrations.boothbook.field_map" data-type="json">${esc(JSON.stringify(BB.field_map, null, 2))}</textarea>`, 'Available: first_name, last_name, email, phone, event_date, event_type, venue, guests, notes, quote_total, quote_url, event_start_time, event_end_time, venue_address, billing_address, source')}
         ${A.field('Extra static fields (JSON)', `<textarea class="textarea code" style="background:#16131f;color:#eee" rows="3" data-bind="settings.integrations.boothbook.static_fields" data-type="json">${esc(JSON.stringify(BB.static_fields, null, 2))}</textarea>`)}
         <div class="row"><button type="button" class="btn btn-ghost btn-sm" data-test="boothbook" data-dry="1">Preview payload</button><button type="button" class="btn btn-ghost btn-sm" data-test="boothbook">Send test lead</button></div><div id="bb-out" style="margin-top:10px"></div></div>
-        <div class="stack"><div class="panel"><h2>Webhook (Zapier, Make, your CRM)</h2><p class="desc">We POST JSON for each event you pick. Works with Zapier's “Catch Hook”, including Zapier's BoothBook “Create Lead” action.</p>
+        <div class="stack"><div class="panel"><h2>Webhook (Zapier, Make, your CRM)</h2><p class="desc">We POST JSON for each event you pick. Works with Zapier's “Catch Hook”, including Zapier's BoothBook “Create Lead” action. <b>lead.sales</b> is the one for a CRM: every sales form, sales booking, unfinished sales enquiry and quote, once per person, never planning pages or planning forms.</p>
           <div class="stack" style="margin-bottom:12px">${A.toggle('settings.integrations.webhook.enabled', W.enabled, 'Send webhooks')}</div>
           ${A.field('URL', A.input('settings.integrations.webhook.url', W.url, 'placeholder="https://hooks.zapier.com/…"'))}
           ${A.field('Signing secret (optional)', A.input('settings.integrations.webhook.secret', W.secret, 'type="password" autocomplete="off"'), 'Signed as X-Booklane-Signature: sha256=HMAC(body)')}

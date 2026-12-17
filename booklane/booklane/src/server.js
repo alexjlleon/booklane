@@ -202,6 +202,7 @@ async function runJobs() {
   jobRunning = true;
   try {
     await L.processAbandoned();
+    await require('./services/crm-leads').retryFailed();
     await BK.sendReminders();
     await BK.sendHostReminders();
     await MSG.processDue();

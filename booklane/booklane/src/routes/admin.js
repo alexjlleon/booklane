@@ -588,9 +588,16 @@ module.exports = function adminRoutes(app) {
     requireRole('admin')(req);
     const l = getLead(req);
     const q = db.get('SELECT * FROM quotes WHERE lead_id = ? ORDER BY id DESC LIMIT 1', l.id);
-    const r = await pushToBoothBook(B.byId(bid(req)), l, q, { test: false });
-    if (r.skipped) throw new HttpError(422, 'Turn on the BoothBook integration in Settings first');
-    return r;
+    const business = B.byId(bid(req));
+    const r = await pushToBoothBook(business, l, q, { test: false });
+    if (!r.skipped) return r;
+    // No direct BoothBook connection: send it the way sales leads go (the company's webhook).
+    const CRM = require('../services/crm-leads');
+    if (!CRM.destinations(business).length) throw new HttpError(422, 'Turn on the BoothBook integration or the lead.sales webhook in Settings first');
+    const booking = db.get("SELECT * FROM bookings WHERE lead_id = ? AND status = 'confirmed' ORDER BY id DESC LIMIT 1", l.id);
+    const sent = await CRM.send(business, l, { kind: booking ? 'booking' : l.status === 'partial' ? 'partial' : l.source === 'quote' ? 'quote' : 'form', booking, force: true });
+    const w = (sent.results || {}).webhook || {};
+    return { ok: !!sent.ok, status: w.status, error: sent.ok ? undefined : (w.error || sent.error || 'The CRM did not accept it') };
   });
 
   // ---------- Bookings ----------
@@ -885,6 +892,8 @@ module.exports = function adminRoutes(app) {
     const h = BK.hydrateEt(et);
     return { ...h, active: !!et.active, hosts: hostRows.map((r) => r.user_id),
       style: FSTYLE.bookingStyle(h.settings), has_look: !!(h.settings && h.settings.style),
+      // Whether bookings of this page go to the CRM as sales leads, and what 'automatic' works out to.
+      crm: (() => { const CRM = require('../services/crm-leads'); const own = (h.settings || {}).crm_lead; return { sales: CRM.pageIsSales(h), choice: own === true ? 'yes' : own === false ? 'no' : 'auto', auto: CRM.pageIsSales({ ...h, settings: {} }) }; })(),
       host_priorities: Object.fromEntries(hostRows.map((r) => [r.user_id, PRIORITY_NAME[r.priority] || 'medium'])),
       bookings_30d: db.get("SELECT COUNT(*) c FROM bookings WHERE event_type_id = ? AND created_at >= datetime('now','-30 days')", et.id).c };
   }
@@ -970,7 +979,7 @@ module.exports = function adminRoutes(app) {
     }
     // Page-level display choices live in settings. Only what this save sends is changed, so a
     // screen that does not know about a setting never resets it.
-    if (b.show_progress !== undefined || b.allow_guests !== undefined || b.book_button !== undefined || b.noun !== undefined || b.guest_label !== undefined || b.style !== undefined || b.always_invite !== undefined) {
+    if (b.show_progress !== undefined || b.allow_guests !== undefined || b.book_button !== undefined || b.noun !== undefined || b.guest_label !== undefined || b.style !== undefined || b.always_invite !== undefined || b.crm_lead !== undefined) {
       const settings = existing ? db.json(existing.settings, {}) : {};
       if (b.show_progress !== undefined) settings.show_progress = bool(b.show_progress);
       if (b.allow_guests !== undefined) settings.allow_guests = bool(b.allow_guests);
@@ -980,6 +989,8 @@ module.exports = function adminRoutes(app) {
       if (b.guest_label !== undefined) settings.guest_label = clampStr(String(b.guest_label || '').trim(), 60);
       // The business's own people who go on every booking of this page. Never sent to the public page.
       if (b.always_invite !== undefined) settings.always_invite = BK.sanitizeInvitees(b.always_invite);
+      // Sales page or not, for the CRM. 'auto' (or null) goes back to deciding by how the page is filed.
+      if (b.crm_lead !== undefined) { if (b.crm_lead === null || b.crm_lead === 'auto' || b.crm_lead === '') delete settings.crm_lead; else settings.crm_lead = b.crm_lead === 'yes' || bool(b.crm_lead); }
       // The page's look. null goes back to the original booking-page look.
       if (b.style !== undefined) { if (b.style && typeof b.style === 'object') settings.style = FSTYLE.sanitizeStyle(b.style); else delete settings.style; }
       f.settings = JSON.stringify(settings);
@@ -1466,6 +1477,7 @@ module.exports = function adminRoutes(app) {
     const incoming = (body.settings && typeof body.settings === 'object') ? body.settings : {};
     const settings = FORMS.sanitizeNotify(deepMerge(existing ? db.json(existing.settings, {}) : {}, incoming));
     if (settings.notify !== undefined) settings.notify = bool(settings.notify);
+    if (settings.crm_lead !== undefined) settings.crm_lead = bool(settings.crm_lead);
     // A style is saved whole, not merged, so switching layout cannot leave the old one's leftovers.
     if (incoming.style !== undefined) settings.style = FSTYLE.sanitizeStyle(incoming.style);
     else if (settings.style) settings.style = FSTYLE.sanitizeStyle(settings.style);
