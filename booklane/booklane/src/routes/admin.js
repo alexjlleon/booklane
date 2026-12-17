@@ -1442,6 +1442,8 @@ module.exports = function adminRoutes(app) {
       question_types: FORMS.Q_TYPES,
       templates: FORMS.templateList(),
       defaults: FORMS.FORM_SETTINGS,
+      // What a form with no list of its own falls back to, and whether this company can text at all.
+      notify: { team_emails: B.teamEmails(b), can_text: B.canText(b) && require('../lib/sms').configured(b.id) },
       // Everything the style editor needs to offer, so the browser never guesses at a list.
       styles: {
         layouts: FSTYLE.LAYOUTS.map((id) => Object.assign({ id }, FSTYLE.LAYOUT_INFO[id], { defaults: FSTYLE.defaultsFor(id) })),
@@ -1462,7 +1464,8 @@ module.exports = function adminRoutes(app) {
     if (!name) throw new HttpError(422, 'Give the form a name', { name: 'Required' });
     const steps = body.steps !== undefined ? FORMS.sanitizeSteps(body.steps, b) : (existing ? db.json(existing.steps, []) : []);
     const incoming = (body.settings && typeof body.settings === 'object') ? body.settings : {};
-    const settings = deepMerge(existing ? db.json(existing.settings, {}) : {}, incoming);
+    const settings = FORMS.sanitizeNotify(deepMerge(existing ? db.json(existing.settings, {}) : {}, incoming));
+    if (settings.notify !== undefined) settings.notify = bool(settings.notify);
     // A style is saved whole, not merged, so switching layout cannot leave the old one's leftovers.
     if (incoming.style !== undefined) settings.style = FSTYLE.sanitizeStyle(incoming.style);
     else if (settings.style) settings.style = FSTYLE.sanitizeStyle(settings.style);

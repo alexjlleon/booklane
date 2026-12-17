@@ -23,8 +23,42 @@ const FORM_SETTINGS = {
   done_heading: 'Thank you',
   done_blurb: 'We have got this and will be in touch shortly.',
   redirect_url: '',
+  // Who hears about a submission. `notify` is the master switch. A blank email list means the
+  // company's team emails; phones get a text from the company's own number.
   notify: true,
+  notify_emails: [],
+  notify_phones: [],
 };
+
+/**
+ * Clean the "who gets notified" lists on a form. A bad address or number is refused by name rather
+ * than dropped, so nobody believes they are on a list they were never saved to.
+ */
+function sanitizeNotify(settings) {
+  const sms = require('../lib/sms');
+  const list = (v) => (Array.isArray(v) ? v : String(v || '').split(/[\n,;]+/)).map((x) => String(x).trim()).filter(Boolean);
+  if (settings.notify_emails !== undefined) {
+    const out = [];
+    for (const raw of list(settings.notify_emails)) {
+      const e = raw.toLowerCase();
+      if (!isEmail(e)) throw new HttpError(422, `"${clampStr(raw, 80)}" is not an email address`, { 'settings.notify_emails': 'Check this address' });
+      if (!out.includes(e)) out.push(e);
+    }
+    if (out.length > 20) throw new HttpError(422, 'A form can email at most 20 people', { 'settings.notify_emails': 'Too many' });
+    settings.notify_emails = out;
+  }
+  if (settings.notify_phones !== undefined) {
+    const out = [];
+    for (const raw of list(settings.notify_phones)) {
+      const n = sms.normalizeNumber(raw);
+      if (!n) throw new HttpError(422, `"${clampStr(raw, 40)}" is not a mobile number we can text`, { 'settings.notify_phones': 'Check this number' });
+      if (!out.includes(n)) out.push(n);
+    }
+    if (out.length > 10) throw new HttpError(422, 'A form can text at most 10 numbers', { 'settings.notify_phones': 'Too many' });
+    settings.notify_phones = out;
+  }
+  return settings;
+}
 
 const formSettings = (f) => deepMerge(FORM_SETTINGS, (typeof f.settings === 'string' ? db.json(f.settings, {}) : f.settings) || {});
 
@@ -161,6 +195,13 @@ function bySlug(business, slug) {
   return hydrate(f);
 }
 
+// The visitor's browser gets the wording only. Who is notified (staff addresses and mobile numbers)
+// never leaves the server.
+function publicCopy(f) {
+  const { notify, notify_emails, notify_phones, ...copy } = f.copy || formSettings(f);
+  return copy;
+}
+
 /** What the browser gets: the steps, plus enough about any referenced booking page to render. */
 function publicForm(business, form) {
   const f = hydrate(form);
@@ -175,7 +216,7 @@ function publicForm(business, form) {
   });
   return {
     slug: f.slug, name: f.name, description: f.description || '',
-    steps, copy: f.copy, shape: shapeOf(f.steps), style: f.style,
+    steps, copy: publicCopy(f), shape: shapeOf(f.steps), style: f.style,
   };
 }
 
@@ -257,6 +298,8 @@ async function submit(business, form, body = {}) {
       countSteps: f.steps,
     });
     B.logActivity(business.id, lead.id, 'form', `Booked through ${f.name}`, { form_id: f.id, booking_id: booking.id });
+    // The booking sends its own emails to the host. People named on this form hear about it too.
+    try { await notifyTeam(business, f, lead, contact, answers, booking); } catch (e) { console.error('[form notify] failed for', business.slug, f.slug, e.message); }
     return { kind: 'booked', redirect: `/booking/${booking.token}` };
   }
 
@@ -266,23 +309,86 @@ async function submit(business, form, body = {}) {
   // A failure here must not cost the customer their thank-you, but it must not be silent either:
   // this email is how the team learns a lead exists.
   try { await notifyTeam(business, f, lead, contact, answers); } catch (e) { console.error('[form notify] failed for', business.slug, f.slug, e.message); }
-  return { kind: 'done', copy: f.copy, redirect: f.copy.redirect_url || '' };
+  return { kind: 'done', copy: publicCopy(f), redirect: f.copy.redirect_url || '' };
 }
 
-async function notifyTeam(business, form, lead, contact, answers) {
-  if (!form.copy.notify) return;
+/** Who a submission of this form is sent to. A form's own lists win; blank email falls back to the team. */
+function recipientsOf(business, form, { booked = false } = {}) {
+  const B = require('./business');
+  const copy = form.copy || formSettings(form);
+  const own = (copy.notify_emails || []).filter(Boolean);
+  // A form that books already emails the host through the booking. Only people named on the form
+  // get this second email, so nobody starts hearing about every booking twice.
+  const emails = own.length ? own : (booked ? [] : B.teamEmails(business));
+  return { emails, phones: (copy.notify_phones || []).filter(Boolean), own_emails: own.length > 0 };
+}
+
+async function notifyTeam(business, form, lead, contact, answers, booking) {
+  if (!form.copy.notify) return { emails: [], texts: [] };
   const { sendEmail, layout, rows } = require('../lib/email');
   const B = require('./business');
-  const to = B.teamEmails(business);
-  if (!to.length) return;
-  const pairs = [['Form', form.name], ['Name', [contact.first_name, contact.last_name].filter(Boolean).join(' ')], ['Email', contact.email], ['Phone', contact.phone]]
-    .concat(Object.entries(answers).map(([k, v]) => [k.replace(/_/g, ' '), Array.isArray(v) ? v.join(', ') : String(v)]));
-  await sendEmail({
-    businessId: business.id,
-    to,
-    subject: `${form.name}: ${[contact.first_name, contact.last_name].filter(Boolean).join(' ') || 'new submission'}`,
-    html: layout(business, { heading: `New ${form.name} submission`, body: rows(pairs), cta: { label: 'Open the lead', url: B.linkFor(business, `/app#/leads/${lead.token}`) } }),
-  });
+  const { emails, phones } = recipientsOf(business, form, { booked: !!booking });
+  const who = [contact.first_name, contact.last_name].filter(Boolean).join(' ');
+  const when = booking ? require('../lib/time').formatDateTime(Date.parse(booking.start_utc), business.timezone) : '';
+  const result = { emails: [], texts: [] };
+
+  if (emails.length) {
+    const host = booking && booking.host_user_id ? db.get('SELECT name FROM users WHERE id = ?', booking.host_user_id) : null;
+    const pairs = [['Form', form.name], ['Name', who], ['Email', contact.email], ['Phone', contact.phone]]
+      .concat(booking ? [['Booked for', when], ['With', host ? host.name : '']] : [])
+      .concat(Object.entries(answers).map(([k, v]) => [k.replace(/_/g, ' '), Array.isArray(v) ? v.join(', ') : String(v)]));
+    // One failure (a bad address, the provider down) must not stop the texts below.
+    try {
+      await sendEmail({
+        businessId: business.id,
+        to: emails,
+        subject: `${form.name}: ${who || 'new submission'}${booking ? ' (booked)' : ''}`,
+        html: layout(business, { heading: `New ${form.name} submission`, body: rows(pairs), cta: { label: 'Open the lead', url: B.linkFor(business, `/app#/leads/${lead.token}`) } }),
+        kind: 'form_notify',
+      });
+      result.emails = emails;
+    } catch (e) { console.error('[form notify] email failed for', business.slug, form.slug, e.message); }
+  }
+
+  if (phones.length) result.texts = await textTeam(business, form, lead, contact, phones, when);
+  return result;
+}
+
+/**
+ * Text the numbers on a form. Always from this company's own Twilio account (lib/sms reads nothing
+ * else), never to a number that has texted STOP to this company, and a failure on one number never
+ * stops the next or the customer's thank-you.
+ */
+async function textTeam(business, form, lead, contact, phones, when) {
+  const sms = require('../lib/sms');
+  const B = require('./business');
+  const MSG = require('./messaging');
+  const out = [];
+  const log = (to, status, extra = {}) => db.run('INSERT INTO sms_log (business_id, direction, to_addr, from_addr, body, status, provider_sid, segments, error, kind) VALUES (?,?,?,?,?,?,?,?,?,?)',
+    business.id, 'out', to, extra.from || null, extra.body || '', status, extra.sid || null, extra.segments || null, extra.error || null, 'form_notify');
+  if (!B.canText(business) || !sms.configured(business.id)) {
+    console.error('[form notify] texts skipped for', business.slug, form.slug, '- texting is not set up for this company');
+    B.logActivity(business.id, lead.id, 'sms', `Could not text the team about ${form.name}: texting is not set up for this company`);
+    return phones.map((to) => ({ to, status: 'skipped', reason: 'texting is not set up' }));
+  }
+  const who = [contact.first_name, contact.last_name].filter(Boolean).join(' ') || 'Someone';
+  const reach = [contact.phone, contact.email].filter(Boolean).join(', ');
+  const body = clampStr(`${business.name}: ${who} ${when ? `booked through ${form.name} for ${when}` : `sent ${form.name}`}.${reach ? ` ${reach}.` : ''} ${B.linkFor(business, `/app#/leads/${lead.token}`)}`, 480);
+  for (const to of phones) {
+    if (MSG.isOptedOut(business.id, to)) { out.push({ to, status: 'skipped', reason: 'this number replied STOP' }); continue; }
+    try {
+      const r = await sms.sendSms({ businessId: business.id, to, body });
+      log(to, r.status || 'sent', { from: r.from || sms.sender(business.id), body, sid: r.sid, segments: r.segments });
+      out.push({ to, status: 'sent' });
+    } catch (e) {
+      log(to, 'failed', { body, error: clampStr(e.message, 300) });
+      console.error('[form notify] text failed for', business.slug, form.slug, to, e.message);
+      out.push({ to, status: 'failed', reason: e.message });
+    }
+  }
+  const sent = out.filter((x) => x.status === 'sent').length;
+  if (sent) B.logActivity(business.id, lead.id, 'sms', `Texted ${sent} team ${sent === 1 ? 'number' : 'numbers'} about ${form.name}`);
+  return out;
 }
 
 // ---------- ready-made shapes ----------
@@ -374,6 +480,6 @@ function buildTemplate(business, id) {
 
 module.exports = {
   STEP_TYPES, RETIRED_STEP_TYPES, Q_TYPES, FORM_SETTINGS, hydrate, sanitizeSteps, shapeOf,
-  listAll, byId, bySlug, publicForm, validateAnswers, formSettings, submit, styleOf,
+  listAll, byId, bySlug, publicForm, validateAnswers, formSettings, submit, styleOf, sanitizeNotify, recipientsOf, notifyTeam,
   templateList, buildTemplate, TEMPLATES,
 };

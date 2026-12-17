@@ -537,6 +537,8 @@
     const lookTab = () => lookPanel(style, { layouts, fonts, brand_color: data.brand_color, logo_url: data.logo_url, brand: data.brand, kind: 'form' });
 
     // ----- Settings tab -----
+    const teamTo = (data.notify && data.notify.team_emails) || [];
+    const canText = !!(data.notify && data.notify.can_text);
     const settingsTab = () => `<div class="panel stack">
         ${A.field('Name', `<input class="input" data-bind="name" value="${esc(x ? x.name : '')}" placeholder="Quick enquiry">`, 'Shows as the form title, if the title is switched on.')}
         ${A.field('What the visitor reads at the top', `<textarea class="textarea" rows="2" data-bind="description">${esc(x ? x.description : '')}</textarea>`)}
@@ -544,8 +546,15 @@
         ${A.field('Thank you heading', `<input class="input" data-bind="settings.done_heading" value="${esc((x && x.copy.done_heading) || 'Thank you')}">`)}
         ${A.field('Thank you message', `<input class="input" data-bind="settings.done_blurb" value="${esc((x && x.copy.done_blurb) || '')}">`)}
         ${A.field('Or send them to a page instead', `<input class="input" data-bind="settings.redirect_url" value="${esc((x && x.copy.redirect_url) || '')}" placeholder="https://weddingsunlimited.com/thank-you">`, 'Leave blank to show the message above.')}
-        <label class="toggle"><input type="checkbox" data-bind="settings.notify" ${(!x || x.copy.notify) ? 'checked' : ''}><span class="sw"></span><span>Email the team on every submission</span></label>
         ${x ? A.toggle('active', x.active, 'Live on the website') : ''}
+      </div>
+      <div class="panel stack">
+        <div><b>When someone submits this form</b><div class="small muted">Who hears about it. This is set for this form only.</div></div>
+        <label class="toggle"><input type="checkbox" data-bind="settings.notify" ${(!x || x.copy.notify) ? 'checked' : ''}><span class="sw"></span><span>Send a notification on every submission</span></label>
+        ${A.field('Email these people (one per line)', `<textarea class="textarea" rows="3" data-bind="settings.notify_emails" data-type="lines" placeholder="sales@yourcompany.com">${esc(((x && x.copy.notify_emails) || []).join('\n'))}</textarea>`,
+          `Leave blank to use the company's team emails${teamTo.length ? ` (now ${esc(teamTo.join(', '))})` : ''}.${x && x.shape && x.shape.schedules ? ' This form books a call, so the person the call is with already gets the booking email; anyone listed here gets a copy of the submission too.' : ''}`)}
+        ${A.field('Text these mobile numbers (one per line)', `<textarea class="textarea" rows="2" data-bind="settings.notify_phones" data-type="lines" placeholder="(832) 555-0100">${esc(((x && x.copy.notify_phones) || []).join('\n'))}</textarea>`,
+          canText ? "Each number gets a short text with the person's name, how to reach them and a link to the lead. Sent from this company's own texting number." : "Texting is not set up for this company yet, so these numbers will not get anything until it is (Settings, Integrations). Emails still send.")}
       </div>`;
 
     A.drawer(`<div class="form-builder">
