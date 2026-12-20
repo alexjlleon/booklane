@@ -22,7 +22,7 @@ const app = createRouter();
 // A request for book.weddingsunlimited.com is that company's site: its home page at /, its booking
 // pages at /<page>, and its admin at /app. Paths that belong to the platform itself keep working
 // there, so a booking's manage link or a quote link opens on the company's own domain.
-const PLATFORM_PATHS = new Set(['api', 'app', 'static', 'b', 'q', 'booking', 'oauth', 'healthz', 'embed.js', 'favicon.ico', 'robots.txt', 'session', 'u', 'privacy', 'terms', 'delete-account']);
+const PLATFORM_PATHS = new Set(['api', 'app', 'static', 'b', 'q', 'hc', 'booking', 'oauth', 'healthz', 'embed.js', 'favicon.ico', 'robots.txt', 'session', 'u', 'privacy', 'terms', 'delete-account']);
 const requestHost = (req) => String(req.headers.host || '').split(',')[0].trim();
 app.pre((req, res) => {
   const host = B.normalizeDomain(requestHost(req));
