@@ -4684,6 +4684,15 @@ test('the host answers the after-call question from the link in the text, with n
   assert.match(html, /Dana Ruiz/);
   assert.equal(db.get('SELECT outcome FROM bookings WHERE id = ?', id).outcome, null, 'a preview of the link marks nothing');
 
+  // The text carries the company's own address when it has one, so the page must open there too.
+  const hadDomain = db.get('SELECT custom_domain FROM businesses WHERE id = ?', bizId).custom_domain;
+  db.run("UPDATE businesses SET custom_domain = 'hc.example.test' WHERE id = ?", bizId);
+  try {
+    const onDomain = await hostReq('hc.example.test', 'GET', `/hc/${token}`);
+    assert.equal(onDomain.status, 200, 'the link opens on the company domain');
+    assert.match(onDomain.data, /Dana Ruiz/);
+  } finally { db.run('UPDATE businesses SET custom_domain = ? WHERE id = ?', hadDomain, bizId); }
+
   // One tap: showed up, not booked yet. The follow-up starts.
   let r = await req('POST', `/api/public/host-check/${token}`, { answer: 'not_booked' });
   assert.equal(r.status, 200, JSON.stringify(r.data));
