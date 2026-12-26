@@ -322,14 +322,17 @@ function channelsOf(a) {
 /**
  * Queue every automation that matches this booking for the given trigger.
  * Returns what was queued and what was skipped, which the tests and the admin both use.
+ * `only` limits it to one automation, for a booking that was made before that automation existed:
+ * then a time that has already passed is always skipped, never sent late.
  */
-function scheduleFor(booking, trigger, { now = Date.now() } = {}) {
+function scheduleFor(booking, trigger, { now = Date.now(), only = null } = {}) {
   // A call marked not valid (already a client, or the wrong department) never gets anything.
   const current = booking.id ? db.get('SELECT outcome FROM bookings WHERE id = ?', booking.id) : null;
   if ((current ? current.outcome : booking.outcome) === 'invalid') return { queued: 0, skipped: [{ reason: 'marked not a valid call' }] };
   // Someone who has booked is a client now: nothing chases them about this call.
   if (SALES_FOLLOW_UPS.includes(trigger) && bookedSince(booking, trigger)) return { queued: 0, skipped: [{ reason: 'they have booked' }] };
-  const rows = db.all("SELECT * FROM message_automations WHERE business_id = ? AND active = 1 AND trigger = ? ORDER BY sort, id", booking.business_id, trigger).map(hydrateAutomation);
+  const rows = db.all("SELECT * FROM message_automations WHERE business_id = ? AND active = 1 AND trigger = ? ORDER BY sort, id", booking.business_id, trigger)
+    .filter((a) => !only || a.id === only).map(hydrateAutomation);
   if (!rows.length) return { queued: 0, skipped: [] };
   const ctx = contextFor(booking);
   const result = { queued: 0, skipped: [] };
@@ -352,6 +355,7 @@ function scheduleFor(booking, trigger, { now = Date.now() } = {}) {
       // does not get the 3-day, 1-day and 2-hour reminders all at once. Never after it has started.
       if (a.trigger === 'before' && due < now && a.skip_if_late) { result.skipped.push({ automation: a.id, channel, reason: 'booked too close to the appointment for this one' }); continue; }
       if (a.trigger === 'before' && due < now) due = ctx._start > now ? now : 0;
+      if (only && dueAt(a, ctx, now) < now) { result.skipped.push({ automation: a.id, channel, reason: 'its time has already passed' }); continue; }
       if (!due) { result.skipped.push({ automation: a.id, channel, reason: 'the appointment already started' }); continue; }
       if (channel === 'sms') {
         due = holdForQuietHours(due, ctx._tz);
@@ -359,12 +363,30 @@ function scheduleFor(booking, trigger, { now = Date.now() } = {}) {
         if (a.trigger === 'before' && due > ctx._start) { result.skipped.push({ automation: a.id, channel, reason: 'quiet hours would hold this text until after the appointment' }); continue; }
       }
 
+      // One dropped only because the automation was edited may be queued again; one a person
+      // cancelled by hand, or that already went out, stays as it is.
+      if (only) db.run("DELETE FROM scheduled_messages WHERE automation_id = ? AND booking_id = ? AND channel = ? AND status = 'cancelled' AND skip_reason = 'the automation was edited'", a.id, booking.id, channel);
       const r = db.run(`INSERT OR IGNORE INTO scheduled_messages (business_id, automation_id, booking_id, lead_id, channel, to_addr, send_after, due_at)
         VALUES (?,?,?,?,?,?,?,?)`, booking.business_id, a.id, booking.id, booking.lead_id, channel, to, due, new Date(due).toISOString());
       if (r.changes) result.queued++;
     }
   }
   return result;
+}
+
+/**
+ * Queue one before/after automation for the upcoming bookings that were made before it was added
+ * or changed. Safe to run twice: what is already queued, sent or cancelled by hand is left alone.
+ */
+function queueForExisting(automation, { now = Date.now() } = {}) {
+  const out = { bookings: 0, queued: 0, skipped: 0 };
+  if (!automation || !automation.active || !['before', 'after'].includes(automation.trigger)) return out;
+  const rows = db.all("SELECT * FROM bookings WHERE business_id = ? AND status = 'confirmed' AND start_utc > ? ORDER BY start_utc", automation.business_id, new Date(now).toISOString());
+  for (const b of rows) {
+    const { queued } = scheduleFor(b, automation.trigger, { now, only: automation.id });
+    if (queued) { out.bookings++; out.queued += queued; } else out.skipped++;
+  }
+  return out;
 }
 
 /** Drop anything still waiting for a booking that is no longer happening. */
@@ -1374,7 +1396,7 @@ function summary(businessId) {
 
 module.exports = {
   VARIABLES, TRIGGERS, contextFor, meetingNoun, prettyLocation, timeWithZone, render, matches, hydrateAutomation, dueAt, holdForQuietHours,
-  scheduleFor, cancelQueued, rescheduleQueued, processDue, sendOne, isOptedOut, noteOptOut, backfillOptOuts,
+  scheduleFor, queueForExisting, cancelQueued, rescheduleQueued, processDue, sendOne, isOptedOut, noteOptOut, backfillOptOuts,
   noteBooked, bookedSince, backfillBooked, logReplyRoutes,
   refreshUntouchedCopies, sendHostChecks, sendOutcomePushes, handleHostReply, hostAnswerOf, hostCheckText, answerHostCheck, hostCheckByToken, OUTCOME_LABEL, setOutcome, OUTCOMES, alertTeamOfReply,
   recordSmsStatus, reconcileSmsStatuses, smsHealth, logSmsHealth, smsText,

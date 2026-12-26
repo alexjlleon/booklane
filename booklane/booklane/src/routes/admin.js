@@ -1792,6 +1792,16 @@ module.exports = function adminRoutes(app) {
     return MSG.listAutomations(bid(req)).find((x) => x.id === lastId);
   });
 
+  // Bookings made before an automation was added do not have it queued. This adds it to the
+  // upcoming ones it applies to; anything whose send time has passed is left out.
+  app.post('/api/admin/automations/:id/queue-existing', (req) => {
+    requireRole('admin')(req);
+    const a = getAutomation(req);
+    if (!['before', 'after'].includes(a.trigger)) throw new HttpError(422, 'Only messages timed before or after the appointment can be added to bookings already made.');
+    if (!a.active) throw new HttpError(422, 'Switch this automation on and save it first.');
+    return MSG.queueForExisting(a);
+  });
+
   // ---------- Shared templates (the same library for every company) ----------
   function templateList(businessId) {
     const added = new Map(db.all('SELECT id, template_key, active FROM message_automations WHERE business_id = ? AND template_key IS NOT NULL', businessId)
