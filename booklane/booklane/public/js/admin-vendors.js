@@ -89,7 +89,7 @@
         const ed = e.target.closest('[data-edit]'); if (ed) return editor(A.cache.vendors.vendors.find((v) => v.id === Number(ed.dataset.edit)));
         const inv = e.target.closest('[data-invite]');
         if (inv) { const r = await A.guard(() => api('POST', `/vendors/${inv.dataset.invite}/invite`, {})); A.toast(r.sent ? 'Invite sent' : 'Email is not connected. Copy the invite link instead.', !r.sent); return A.render(); }
-        if (e.target.closest('[data-embed-vendors]')) return A.embedDrawer({ name: 'Book your vendors', url: A.cache.vendors.page_url, path: 'vendors', kind: 'page' });
+        if (e.target.closest('[data-embed-vendors]')) return A.embedDrawer({ name: 'Book your vendors', url: A.cache.vendors.page_url, path: A.cache.vendors.page_path, kind: 'page' });
         A.bookingActions.handle(e, () => A.render());
       });
       const f = $('#v-set', root);

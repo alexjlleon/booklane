@@ -173,3 +173,11 @@ test('an upcoming vendor booking is not reported as crossing companies', async (
   const a = ISO.audit();
   assert.deepEqual(a.found, {});
 });
+
+test('a company that already has a page called vendors keeps it, and the central page moves over', async () => {
+  const et = ok(await req('POST', '/api/admin/event-types', { name: 'Vendor Meeting', slug: 'vendors' }, owner));
+  assert.equal(et.slug, 'vendors');
+  assert.match(ok(await req('GET', `/b/${slug}/vendors`)), /Vendor Meeting/);
+  assert.match(ok(await req('GET', '/api/admin/vendors', null, owner)).page_url, /\/our-vendors$/);
+  assert.match(ok(await req('GET', `/b/${slug}/our-vendors`)), /Book your vendors/);
+});
