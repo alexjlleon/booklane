@@ -419,7 +419,9 @@
       const who = q.mine ? 'mine' : q.host || '';
       let lastDay = '';
       const action = (b) => {
-        if (scope === 'upcoming' && b.status === 'confirmed') return `<button class="btn btn-ghost btn-sm" data-resched="${b.id}">Reschedule</button> <button class="btn btn-ghost btn-sm" data-handoff="${b.id}">Pass on</button> <button class="btn btn-ghost btn-sm" data-cancel="${b.id}">Cancel</button>`;
+        if (scope === 'upcoming' && b.status === 'confirmed') return `<button class="btn btn-ghost btn-sm" data-resched="${b.id}">Reschedule</button>${b.vendor_id ? '' : ` <button class="btn btn-ghost btn-sm" data-handoff="${b.id}">Pass on</button>`} <button class="btn btn-ghost btn-sm" data-cancel="${b.id}">Cancel</button>`;
+        // How a vendor's appointment went is the vendor's to say, on their recap.
+        if (scope === 'past' && b.vendor_id && b.status !== 'cancelled') return '<a class="btn btn-ghost btn-sm" href="#/vendors?tab=past">Vendor recap</a>';
         if (scope === 'past' && (b.status === 'confirmed' || b.status === 'no_show')) return A.bookingActions.outcomeControl(b);
         // Cancelled and deleted calls can go back on the calendar at a new day and time.
         if (b.status === 'cancelled' || b.status === 'deleted') return `${A.pill(b.status)} <button class="btn btn-ghost btn-sm" data-restore="${b.id}" title="Put this back on the calendar at a new day and time">Bring back</button>`;

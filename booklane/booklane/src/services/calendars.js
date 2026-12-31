@@ -35,11 +35,11 @@ const redirectUri = (p) => `${baseUrl()}/oauth/${p}/callback`;
  * account and attaches one of its calendars to Houston. The person who started it is still recorded
  * separately, because that is what the callback checks before trusting the code it is handed.
  */
-function startAuth(provider, userId, targetUserId, returnOrigin) {
+function startAuth(provider, userId, targetUserId, returnOrigin, returnTo) {
   const P = PROVIDERS[provider];
   const state = token(18);
   db.run('DELETE FROM oauth_states WHERE created_at < ?', Date.now() - 15 * 60000);
-  db.run('INSERT INTO oauth_states (state, user_id, provider, target_user_id, return_origin, created_at) VALUES (?,?,?,?,?,?)', state, userId, provider, targetUserId || null, returnOrigin || null, Date.now());
+  db.run('INSERT INTO oauth_states (state, user_id, provider, target_user_id, return_origin, return_to, created_at) VALUES (?,?,?,?,?,?,?)', state, userId, provider, targetUserId || null, returnOrigin || null, returnTo || null, Date.now());
   const params = new URLSearchParams({ client_id: P.clientId(), redirect_uri: redirectUri(provider), response_type: 'code', scope: P.scopes, state, ...P.extraAuth });
   return `${P.authUrl}?${params}`;
 }

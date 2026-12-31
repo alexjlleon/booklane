@@ -24,6 +24,8 @@ const settingsOf = (row) => (typeof row.settings === 'string' ? db.json(row.sett
 /** Is this booking page a sales page? The page's own switch wins; otherwise go by how it is filed. */
 function pageIsSales(et) {
   if (!et) return true;
+  // Booking a vendor is planning by someone who is already a customer, never a sales lead.
+  if (et.vendor_id) return false;
   const own = settingsOf(et).crm_lead;
   if (own === true || own === false) return own;
   if ((et.kind || 'call') !== 'call') return false;

@@ -457,6 +457,34 @@ for (const sql of [
   // automation's name at the time, and the appointment time it was sent for.
   'ALTER TABLE scheduled_messages ADD COLUMN automation_name TEXT',
   'ALTER TABLE scheduled_messages ADD COLUMN for_start TEXT',
+  // Outside vendors (a caterer) whose own calendar customers book through this company, see
+  // services/vendors.js. A vendor has a login but no membership: nothing under /api/admin that is
+  // about a company answers to them.
+  `CREATE TABLE IF NOT EXISTS vendors (
+    id INTEGER PRIMARY KEY, business_id INTEGER NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+    user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    event_type_id INTEGER REFERENCES event_types(id) ON DELETE SET NULL,
+    name TEXT NOT NULL, category TEXT, contact_name TEXT, phone TEXT, address TEXT, website TEXT,
+    blurb TEXT, logo_url TEXT, brand_color TEXT, meeting TEXT NOT NULL DEFAULT 'tasting', menus TEXT NOT NULL DEFAULT '[]',
+    active INTEGER NOT NULL DEFAULT 1, accepting INTEGER NOT NULL DEFAULT 0, hours_set INTEGER NOT NULL DEFAULT 0,
+    invite_token TEXT, invited_at TEXT, accepted_at TEXT, archived_at TEXT, sort INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')))`,
+  'CREATE INDEX IF NOT EXISTS idx_vendors_business ON vendors (business_id)',
+  'CREATE INDEX IF NOT EXISTS idx_vendors_user ON vendors (user_id)',
+  'ALTER TABLE event_types ADD COLUMN vendor_id INTEGER',
+  // What the vendor said afterwards. One per booking; the token is the link they are sent.
+  `CREATE TABLE IF NOT EXISTS vendor_recaps (
+    booking_id INTEGER PRIMARY KEY REFERENCES bookings(id) ON DELETE CASCADE,
+    vendor_id INTEGER, token TEXT NOT NULL UNIQUE, data TEXT NOT NULL DEFAULT '{}',
+    submitted_at TEXT, updated_at TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')))`,
+  // Each reminder goes once per appointment time, so moving a booking lets them go out again.
+  `CREATE TABLE IF NOT EXISTS vendor_messages (
+    id INTEGER PRIMARY KEY, booking_id INTEGER NOT NULL REFERENCES bookings(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL, audience TEXT NOT NULL, channel TEXT NOT NULL, for_start TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'sending', error TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (booking_id, kind, audience, channel, for_start))`,
+  // Where a calendar sign-in goes back to when it did not start in the dashboard ('partner').
+  'ALTER TABLE oauth_states ADD COLUMN return_to TEXT',
 ]) { try { raw.exec(sql); } catch { /* column already exists */ } }
 
 // Booklane no longer takes payments. Drop what the shop, the paid sessions and the card providers

@@ -611,3 +611,47 @@ body.form-page.is-embed.has-custom-bg { background-color: var(--bg); }
 .ev-sign h1 { font-size: 40px; } .ev-sign-lead { font-size: 24px; margin: 12px 0 20px; } .ev-qr svg { width: min(100%, 420px); display: block; margin: 0 auto; } .ev-print { margin-top: 16px; }
 @media (max-width: 860px) { .ev-card, .ev-narrow { grid-template-columns: 1fr; } .ev-image { width: calc(100% + 32px); margin: -18px -16px 0; aspect-ratio: 16 / 8; } }
 @media print { .ev-print, .powered { display: none; } body { background: #fff; } }
+/* ---------- Vendors: two names on one page, the central list, the vendor's own page ---------- */
+.cobrand { display: grid; gap: 8px; min-width: 0; }
+.cb-marks { display: flex; align-items: center; gap: 10px; }
+.cb-marks img { height: 44px; max-width: 130px; object-fit: contain; border-radius: 6px; display: block; }
+.cb-letter { width: 44px; height: 44px; border-radius: 12px; background: var(--brand); color: #fff; display: grid; place-items: center; font-weight: 800; font-size: 18px; flex: none; }
+.cb-plus { color: var(--ink-2); font-size: 18px; }
+.cb-names { font-weight: 700; font-size: 14px; }
+.cb-names span { font-weight: 500; color: var(--ink-2); }
+.vend-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 16px; padding: 0 28px 32px; }
+.vend-card { display: flex; flex-direction: column; gap: 8px; border: 1.5px solid var(--line-2); border-radius: 16px; padding: 20px; color: inherit; text-decoration: none; background: var(--surface); }
+.vend-card:hover { border-color: var(--brand); }
+.vend-card:focus-visible { outline: 3px solid var(--brand); outline-offset: 2px; }
+.vend-card .vc-logo { height: 60px; display: flex; align-items: center; margin-bottom: 4px; }
+.vend-card .vc-logo img { max-height: 60px; max-width: 180px; object-fit: contain; }
+.vend-card h2 { font-size: 18px; margin: 0; }
+.vend-card p { margin: 0; }
+.vend-card .go { margin-top: auto; padding-top: 8px; font-weight: 700; color: var(--brand); font-size: 14px; }
+.pt { max-width: 860px; margin: 0 auto; padding: 24px 16px 60px; }
+.pt-head { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; margin-bottom: 18px; }
+.pt-tabs { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 16px; }
+.pt-tabs button { border: 0; background: none; padding: 10px 11px; border-radius: 10px; font-weight: 700; font-size: 14px; color: var(--ink-2); cursor: pointer; white-space: nowrap; }
+.pt-tabs button.on { background: var(--brand-soft); color: var(--brand); }
+.pt-card { background: var(--surface); border: 1px solid var(--line); border-radius: 16px; padding: 20px; margin-bottom: 14px; }
+.pt-card h2 { font-size: 18px; margin: 0 0 4px; }
+.pt-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.pt-steps { list-style: none; margin: 12px 0 16px; padding: 0; display: grid; gap: 8px; }
+.pt-steps li { display: flex; gap: 10px; align-items: center; }
+.pt-steps .dot { width: 22px; height: 22px; border-radius: 50%; border: 1.5px solid var(--line-2); display: grid; place-items: center; flex: none; font-size: 12px; font-weight: 800; }
+.pt-steps .done-step .dot { background: var(--brand); border-color: var(--brand); color: #fff; }
+.pt-day { display: grid; grid-template-columns: 62px minmax(0, 1fr); gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--line); align-items: start; }
+.pt-day label { display: flex; gap: 8px; align-items: center; font-weight: 700; min-height: 40px; }
+.pt-int { display: flex; gap: 6px; align-items: center; margin-bottom: 6px; }
+.pt-int .select { padding: 9px 6px; width: 0; min-width: 0; flex: 1 1 0; max-width: 130px; font-size: 14px; }
+.pt-int .btn { padding: 6px; flex: none; }
+.pt-dl { display: grid; grid-template-columns: minmax(110px, 34%) 1fr; gap: 4px 12px; margin: 12px 0 0; font-size: 14px; }
+.pt-dl dt { color: var(--ink-2); } .pt-dl dd { margin: 0; white-space: pre-line; overflow-wrap: anywhere; }
+.pt-note { background: var(--brand-soft); border-radius: 12px; padding: 12px 14px; margin-bottom: 14px; }
+.pt-note.bad { background: #fdecec; color: #8c1d1d; }
+.rc-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.rc-chips label { border: 1.5px solid var(--line-2); border-radius: 99px; padding: 9px 14px; font-weight: 600; font-size: 14px; cursor: pointer; }
+.rc-chips label:has(input:checked) { border-color: var(--brand); background: var(--brand-soft); }
+.rc-chips label:focus-within { box-shadow: 0 0 0 4px var(--brand-soft); }
+.rc-chips input { position: absolute; opacity: 0; }
+@media (max-width: 860px) { .vend-grid { padding: 0 16px 24px; } }

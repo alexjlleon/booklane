@@ -17,7 +17,7 @@
       const slug = A.me.business.slug;
       // A session is booked on a market calendar and has no "Pick a time" step of its own, so the
       // rules on this screen can never save it. It belongs to Sessions & markets.
-      const pages = d.event_types.filter((e) => (e.kind || 'call') !== 'session');
+      const pages = d.event_types.filter((e) => (e.kind || 'call') !== 'session' && !e.vendor_id);
       return `<div class="topbar"><div><h1>Booking pages</h1><div class="sub">Each call type gets its own link, steps and scheduling rules.${d.can_create && d.personal_only ? ' As senior staff you can make pages of your own: your link, your calendar, to hand out to customers.' : ''}</div></div>
         <div class="tools">${d.can_create ? `<a class="btn btn-primary" href="#/event-types/new">${d.personal_only ? '+ New page of my own' : '+ New call type'}</a>` : ''}</div></div>
         ${pages.length ? `<div class="card-list">${pages.map((et) => `<div class="et-card"><div class="top" style="background:${esc(et.color)}"></div><div class="body">
@@ -90,6 +90,7 @@
       return `<div class="topbar"><div><a href="#/event-types" class="small">← Booking pages</a><h1 style="margin-top:6px">${isNew ? 'New call type' : esc(et.name)}</h1></div>
         <div class="tools">${!isNew ? '<button class="btn btn-danger btn-sm" data-del>Delete</button>' : ''}<button class="btn btn-primary" data-save>Save</button></div></div>
         <div id="et-err"></div>
+        ${et.vendor_id ? '<div class="warn-box" style="margin-bottom:14px"><b>This is a vendor\'s page.</b> Change its questions and its look here. The name, address, length, hours and whether it is open come from <a href="#/vendors">Vendors</a> and are not changed by saving here.</div>' : ''}
         <div class="cols-2"><div class="stack">
           <div class="panel" id="basics"><h2>Basics</h2><p class="desc">What customers see at the top of the page.</p>
             <div class="grid-2">${A.field('Name', A.input('name', et.name, 'placeholder="Discovery call"'))}${A.field('Link', `<div class="copy-row"><span class="small muted" style="white-space:nowrap">/${esc(A.me.business.slug)}/</span>${A.input('slug', et.slug, 'placeholder="auto"')}</div>`)}</div>

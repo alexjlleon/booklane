@@ -16,7 +16,7 @@
       <div><span class="k">What</span><span class="v">${esc(bk.event_name || Noun)}</span></div>
       <div><span class="k">When</span><span class="v">${esc(BL.fmtDate(bk.start, tz, { year: 'numeric' }))}<br>${esc(BL.fmtTime(bk.start, tz))} – ${esc(BL.fmtTime(bk.end, tz))} <span class="muted">(${esc(BL.tzLabel(tz))})</span></span></div>
       ${bk.location ? `<div><span class="k">Where</span><span class="v">${/^https?:\/\//.test(bk.location) ? `<a href="${esc(bk.location)}" target="_blank" rel="noopener">${esc(bk.location)}</a>` : esc(bk.location)}</span></div>` : ''}
-      ${bk.host ? `<div><span class="k">With</span><span class="v">${esc(bk.host)}</span></div>` : ''}
+      ${bk.host ? `<div><span class="k">With</span><span class="v">${esc(bk.host)}${D.partner && D.partner.phone ? `<br><a href="tel:${esc(D.partner.phone)}">${esc(D.partner.phone)}</a>` : ''}</span></div>` : ''}
       <div><span class="k">Confirmation sent to</span><span class="v">${esc(bk.email)}</span></div>
     </div>`;
   }
@@ -64,10 +64,10 @@
         <p class="muted">${isNew ? 'A calendar invite is on its way to your inbox.' : ''}</p>${summary()}${guestsPanel()}
         <div class="actions"><a class="btn btn-ghost" href="${esc(bk.google_link)}" target="_blank" rel="noopener">Add to Google Calendar</a><a class="btn btn-ghost" href="${esc(bk.ics_url)}">Apple / Outlook (.ics)</a></div>
         <div class="actions" style="margin-top:18px"><button class="btn btn-link" data-mode="reschedule">Reschedule</button><button class="btn btn-link" data-mode="cancel">Cancel</button></div>
-        ${biz.settings.quote.enabled && isNew ? `<p class="small muted" style="margin-top:24px">Want to see pricing before the ${esc(noun)}? <a href="/b/${esc(biz.slug)}/quote">Build your quote</a></p>` : ''}</div>`;
+        ${biz.settings.quote.enabled && isNew && !D.partner ? `<p class="small muted" style="margin-top:24px">Want to see pricing before the ${esc(noun)}? <a href="/b/${esc(biz.slug)}/quote">Build your quote</a></p>` : ''}</div>`;
     }
     app.innerHTML = `<div class="shell"><div class="card booker" style="grid-template-columns:1fr;max-width:720px"><main class="booker-main" style="min-height:0">
-      <div class="biz" style="margin-bottom:18px">${BL.logo(biz)}<div class="biz-name">${esc(biz.name)}</div></div>${inner}</main></div></div>${BL.powered()}`;
+      ${D.partner ? `<div style="margin-bottom:18px">${BL.cobrand(biz, D.partner)}</div>` : `<div class="biz" style="margin-bottom:18px">${BL.logo(biz)}<div class="biz-name">${esc(biz.name)}</div></div>`}${inner}</main></div></div>${BL.powered()}`;
     if (mode === 'reschedule' && et) {
       BL.Scheduler({ root: $('#scheduler'), slug: biz.slug, eventSlug: et.slug, tz, maxDaysAhead: et.max_days_ahead, rescheduleToken: bk.token,
         onSelect: async (iso) => {
