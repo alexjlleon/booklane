@@ -51,7 +51,7 @@ const pageDenied = (req, et, verb) => (!isSenior(req) ? 'You do not have permiss
 
 function meResponse(req) {
   const cur = req.membership ? B.byId(req.membership.id) : null;
-  return { user: req.user, platform_admin: isPlatformAdmin(req.user), business: req.membership ? { ...req.membership, access: cur.access, live: B.isLive(cur), suspended: !!cur.suspended_at, custom_domain: cur.custom_domain || null, public_base: B.baseFor(cur), page_url: B.pageUrl(cur, '') } : null, businesses: req.memberships || [],
+  return { partner: !req.impersonator && require('../services/vendors').isPartner(req.user.id), user: req.user, platform_admin: isPlatformAdmin(req.user), business: req.membership ? { ...req.membership, access: cur.access, live: B.isLive(cur), suspended: !!cur.suspended_at, custom_domain: cur.custom_domain || null, public_base: B.baseFor(cur), page_url: B.pageUrl(cur, '') } : null, businesses: req.memberships || [],
     calendar_alerts: require('../services/calendar-health').problemsFor(req.user.id, req.membership),
     acting_as: req.impersonator ? { by: { id: req.impersonator.id, name: req.impersonator.name }, expires_at: req.session.expires_at } : null,
     app: { base_url: baseUrl(), calendars: Object.fromEntries(Object.entries(calendars.PROVIDERS).map(([k, p]) => [k, { label: p.label, configured: calendars.isConfigured(k) }])), email_provider: appConfig.get('RESEND_API_KEY') ? 'resend' : 'log' } };
@@ -614,7 +614,7 @@ module.exports = function adminRoutes(app) {
     const hostId = req.query.mine === '1' ? Number(req.user.id) : (req.query.host ? int(req.query.host, 0) : 0);
     const mine = hostId ? ' AND b.host_user_id = ' + Number(hostId) : '';
     return db.all(`SELECT b.id, b.token, b.start_utc, b.end_utc, b.invitee_tz, b.name, b.email, b.phone, b.location, b.status, b.outcome, b.answers, b.guests, b.always_invited, b.cancel_reason, b.deleted_at, b.deleted_from, b.lead_id, b.external_events,
-        b.host_user_id, b.start_utc < ? is_past, e.name event_name, e.color, u.name host FROM bookings b LEFT JOIN event_types e ON e.id = b.event_type_id LEFT JOIN users u ON u.id = b.host_user_id
+        b.host_user_id, b.start_utc < ? is_past, e.vendor_id, e.name event_name, e.color, u.name host FROM bookings b LEFT JOIN event_types e ON e.id = b.event_type_id LEFT JOIN users u ON u.id = b.host_user_id
       WHERE b.business_id = ? AND ${cond}${mine} ORDER BY b.start_utc ${order} LIMIT 300`, now, bid(req), now)
       .map((r) => ({ ...r, answers: db.json(r.answers, {}), guests: db.json(r.guests, []), always_invited: db.json(r.always_invited, []), synced: db.json(r.external_events, []).length > 0, external_events: undefined }));
   });
@@ -933,6 +933,9 @@ module.exports = function adminRoutes(app) {
   });
   function saveEventType(req, existing) {
     const b = { ...(req.body || {}) };
+    // A vendor's page can have its questions and look edited here. Who takes it, where, how long and
+    // whether it is open come from the vendor.
+    if (existing?.vendor_id) for (const k of ['hosts', 'host_priorities', 'assignment', 'owner_user_id', 'owner_locked', 'name', 'slug', 'active', 'location_type', 'location_value', 'location_options', 'duration_min', 'noun', 'crm_lead']) delete b[k];
     // Someone's own page: they are its one host, and it cannot hand bookings to another page's
     // calendar. Whatever the form sent about either is dropped rather than refused.
     const personal = !isAdmin(req);
@@ -1051,6 +1054,7 @@ module.exports = function adminRoutes(app) {
     const businessId = bid(req);
     const src = db.get('SELECT * FROM event_types WHERE id = ? AND business_id = ?', int(req.params.id), businessId);
     if (!src) throw new HttpError(404, 'Not found');
+    if (src.vendor_id) throw new HttpError(409, 'This page belongs to a vendor. Add another vendor under Vendors instead.');
     if ((src.kind || 'call') === 'session') throw new HttpError(409, `"${src.name}" is a session, so it is copied under Sessions & markets rather than here.`);
     const personal = !isAdmin(req);
     const first = String(req.user.name || '').trim().split(/\s+/)[0];
@@ -1082,6 +1086,7 @@ module.exports = function adminRoutes(app) {
     const et = db.get('SELECT * FROM event_types WHERE id = ? AND business_id = ?', int(req.params.id), bid(req));
     if (!et) throw new HttpError(404, 'Not found');
     if (!canEditPage(req, et)) throw new HttpError(403, pageDenied(req, et, 'delete'));
+    if (et.vendor_id) throw new HttpError(409, 'This page belongs to a vendor. Remove the vendor under Vendors instead.');
     const r = db.run('DELETE FROM event_types WHERE id = ? AND business_id = ?', et.id, bid(req));
     if (!r.changes) throw new HttpError(404, 'Not found');
     return { ok: true };

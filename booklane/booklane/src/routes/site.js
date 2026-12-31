@@ -16,7 +16,7 @@ const { esc } = require('../lib/util');
 
 const owner = () => process.env.PLATFORM_OWNER || 'Weddings Unlimited LLC';
 const support = () => process.env.SUPPORT_EMAIL || 'alex@weddingsunlimited.com';
-const UPDATED = 'November 8, 2026';
+const UPDATED = 'December 31, 2026';
 
 const footer = () => `<footer class="site-foot">
   <a href="/">${esc(APP_NAME)}</a><a href="/privacy">Privacy policy</a><a href="/terms">Terms of service</a><a href="/delete-account">Delete your account</a><a href="mailto:${esc(support())}">Contact</a>
@@ -67,7 +67,7 @@ module.exports = function site(app) {
     <p>${esc(APP_NAME)} ("we", "us") is a scheduling and lead-capture platform operated by ${esc(owner())}. This policy explains what information ${esc(APP_NAME)} collects, how it is used, and the choices you have. It applies to ${esc(APP_NAME)} at app.availvo.co, availvo.co, the ${esc(APP_NAME)} apps for iPhone and Android, and every booking page or form a business runs on ${esc(APP_NAME)}, including on its own domain.</p>
 
     <h2>Who this covers</h2>
-    <p><b>Account holders</b> are the businesses and team members who sign in to ${esc(APP_NAME)}. <b>Customers</b> are the people who use a business's booking pages, forms or quotes. When you are a customer, the business you are booking with decides what it asks you and what it does with your answers; ${esc(APP_NAME)} stores and processes that information on the business's behalf.</p>
+    <p><b>Account holders</b> are the businesses and team members who sign in to ${esc(APP_NAME)}, and vendors a business invites to take bookings on their own calendar. <b>Customers</b> are the people who use a business's booking pages, forms or quotes. When you are a customer, the business you are booking with decides what it asks you and what it does with your answers; ${esc(APP_NAME)} stores and processes that information on the business's behalf.</p>
 
     <h2>Information we collect</h2>
     <ul>
@@ -113,6 +113,7 @@ module.exports = function site(app) {
       <li><b>Twilio</b> delivers text messages.</li>
       <li><b>Google</b> and <b>Microsoft</b>, for connected calendars, as described above.</li>
       <li><b>Apple</b> (Apple Push Notification service) and <b>Google</b> (Firebase Cloud Messaging) deliver phone app notifications. They receive the notification token and the short text of each notification.</li>
+      <li>Some pages book a <b>vendor</b> (a caterer, for example) through a business. Those pages carry both names, and what you enter there, and what the vendor reports afterwards, is seen by both the vendor and the business.</li>
       <li>A business may connect its own tools, such as its CRM or a webhook. Information from that business's pages is then sent to those tools at the business's direction.</li>
     </ul>
     <p>We may also disclose information if required by law, or to protect the rights and safety of our users or the public.</p>

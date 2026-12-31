@@ -11,6 +11,8 @@
   const storeKey = `lead:${biz.slug}:${et.slug}`;
   const S = Object.assign({}, et.style || {});
   const PREVIEW = !!D.preview;
+  // Booked on an outside vendor's calendar: both names go at the top, whatever the look says.
+  const partner = D.partner || null;
 
   const st = {
     i: 0, tz: BL.guessTz(), slot: null, answers: {}, contact: { first_name: '', last_name: '', email: '', phone: '', sms_consent: false },
@@ -70,7 +72,7 @@
     return `<div class="bk-meta"><div class="meta-list">
         <div>${icons.clock}${bookingEt().duration_min} min</div>
         <div>${BL.locIcon(et.location_type)}${esc(et.location_type === 'in_person' && et.location_value ? et.location_value : et.location_label)}</div>
-        ${hosts && et.hosts.length === 1 ? `<div>${icons.user}${esc(hosts)}</div>` : ''}
+        ${hosts && et.hosts.length === 1 && !partner ? `<div>${icons.user}${esc(hosts)}</div>` : ''}
       </div>
       ${st.slot ? `<div class="selected-time">${icons.cal.replace('<svg', '<svg width="16" height="16" style="vertical-align:-3px;margin-right:6px"')}${esc(BL.fmtDate(st.slot, st.tz, { weekday: 'short', month: 'short' }))}, ${esc(BL.fmtTime(st.slot, st.tz))}</div>` : ''}</div>`;
   }
@@ -81,7 +83,7 @@
     const showLogo = S.show_logo !== false, showName = S.show_name !== false;
     const title = S.show_title !== false, desc = S.show_description !== false && descOf();
     return `<aside class="booker-side">
-      ${showLogo || showName ? `<div class="biz">${showLogo ? logoHtml() : ''}${showName ? `<div class="biz-name">${esc(biz.name)}</div>` : ''}</div>` : ''}
+      ${partner ? BL.cobrand(biz, partner) : showLogo || showName ? `<div class="biz">${showLogo ? logoHtml() : ''}${showName ? `<div class="biz-name">${esc(biz.name)}</div>` : ''}</div>` : ''}
       ${title || desc ? `<div>${title ? `<h1 class="event-title">${esc(titleOf())}</h1>` : ''}${desc ? `<p class="muted desc" style="margin:8px 0 0">${esc(desc)}</p>` : ''}</div>` : ''}
       ${meta()}
       ${biz.settings.urgency_text ? `<div class="urgency">${esc(biz.settings.urgency_text)}</div>` : ''}
@@ -91,7 +93,7 @@
   }
 
   /** One column: banner, logo, title, and the call's details under them. */
-  const header = () => BL.Look.header(S, biz, { title: titleOf(), description: descOf(), extra: meta() });
+  const header = () => (partner ? `<div style="padding:20px 20px 0">${BL.cobrand(biz, partner)}</div>` : '') + BL.Look.header(partner ? Object.assign({}, S, { show_logo: false, show_name: false }) : S, biz, { title: titleOf(), description: descOf(), extra: meta() });
 
   function field(name, label, input, required) {
     return `<div class="field"><label for="f-${name}">${esc(label)}${required ? ' <span class="req">*</span>' : ''}</label>${input}</div>`;
@@ -177,7 +179,7 @@
       ${show('phone') ? field('phone', 'Phone', inp('phone', 'tel', 'tel', '(555) 555-5555', 'Phone', rq.phone), rq.phone) : ''}
       ${guestsOn() ? renderGuests() : ''}
       ${show('sms_consent') ? `<label class="check"><input type="checkbox" name="sms_consent" data-contact ${c.sms_consent ? 'checked' : ''}><span>${esc(biz.settings.sms_consent_text)}</span></label>` : ''}
-      ${biz.settings.privacy_note ? `<p class="muted small" style="margin-top:14px">${esc(biz.settings.privacy_note)}</p>` : ''}
+      ${biz.settings.privacy_note && !partner ? `<p class="muted small" style="margin-top:14px">${esc(biz.settings.privacy_note)}</p>` : ''}
     </form>`;
   }
 

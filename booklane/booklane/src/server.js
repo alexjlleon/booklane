@@ -22,7 +22,7 @@ const app = createRouter();
 // A request for book.weddingsunlimited.com is that company's site: its home page at /, its booking
 // pages at /<page>, and its admin at /app. Paths that belong to the platform itself keep working
 // there, so a booking's manage link or a quote link opens on the company's own domain.
-const PLATFORM_PATHS = new Set(['api', 'app', 'static', 'b', 'q', 'hc', 'booking', 'oauth', 'healthz', 'embed.js', 'favicon.ico', 'robots.txt', 'session', 'u', 'privacy', 'terms', 'delete-account']);
+const PLATFORM_PATHS = new Set(['api', 'app', 'static', 'b', 'q', 'hc', 'booking', 'oauth', 'healthz', 'embed.js', 'favicon.ico', 'robots.txt', 'session', 'u', 'partner', 'vr', 'privacy', 'terms', 'delete-account']);
 const requestHost = (req) => String(req.headers.host || '').split(',')[0].trim();
 app.pre((req, res) => {
   const host = B.normalizeDomain(requestHost(req));
@@ -69,9 +69,9 @@ app.use((req, res) => {
 });
 app.use(serveStatic(path.join(__dirname, '..', 'public'), '/static'));
 app.use((req) => {
-  if (req.path.startsWith('/api/admin') || req.path.startsWith('/app') || req.path.startsWith('/oauth')) loadSession(req);
+  if (req.path.startsWith('/api/admin') || req.path.startsWith('/app') || req.path.startsWith('/oauth') || req.path.startsWith('/partner') || req.path.startsWith('/api/partner')) loadSession(req);
   // CSRF defense: state-changing admin API calls must be JSON from our own origin
-  if (req.path.startsWith('/api/admin') && req.method !== 'GET') {
+  if ((req.path.startsWith('/api/admin') || req.path.startsWith('/api/partner')) && req.method !== 'GET') {
     const origin = req.headers.origin;
     if (origin && origin !== baseUrl() && !(req.headers.host && origin.endsWith('//' + req.headers.host))) throw new HttpError(403, 'Cross-site request blocked');
     if (!(req.headers['content-type'] || '').includes('application/json')) throw new HttpError(415, 'Use JSON');
@@ -97,7 +97,7 @@ require('./routes/site')(app);
 app.get('/app', (req, res) => res.html(page({ title: `${req.hostBusiness ? `${req.hostBusiness.name} · ` : ''}${APP_NAME} dashboard`,
   // On a company's own domain the login screen is that company's, so it does not offer sign-up.
   data: { companyDomain: req.hostBusiness ? { name: req.hostBusiness.name } : null, allowSignup: process.env.ALLOW_SIGNUP !== 'false' && !req.hostBusiness, supportEmail: process.env.SUPPORT_EMAIL || 'alex@weddingsunlimited.com' },
-  scripts: ['pricing.js', 'admin-core.js', 'admin-main.js', 'admin-setup.js', 'admin-business.js', 'admin-org.js', 'admin-sessions.js', 'qr.js', 'admin-events.js', 'admin-forms.js', 'admin-messaging.js', 'admin-integrations.js', 'admin-team.js', 'admin-platform.js', 'app-native.js'], styles: ['app.css', 'admin.css'], bodyClass: 'admin',
+  scripts: ['pricing.js', 'admin-core.js', 'admin-main.js', 'admin-setup.js', 'admin-business.js', 'admin-org.js', 'admin-sessions.js', 'qr.js', 'admin-events.js', 'admin-forms.js', 'admin-messaging.js', 'admin-integrations.js', 'admin-team.js', 'admin-vendors.js', 'admin-platform.js', 'app-native.js'], styles: ['app.css', 'admin.css'], bodyClass: 'admin',
   // "Add to Home Screen" on a phone opens this as a full-screen app with the Availvo icon.
   head: '<link rel="manifest" href="/static/app.webmanifest"><link rel="apple-touch-icon" href="/static/img/availvo-180.png"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Availvo">' })));
 
@@ -160,7 +160,9 @@ app.get('/oauth/:provider/start', (req, res) => {
   requireAuth(req);
   const p = req.params.provider;
   if (!calendars.PROVIDERS[p]) throw new HttpError(404, 'Unknown provider');
-  const back = req.query.calendar ? '/app#/sessions' : '/app#/calendars';
+  // A vendor connects from their own page and comes back to it.
+  const partner = req.query.from === 'partner';
+  const back = partner ? '/partner' : req.query.calendar ? '/app#/sessions' : '/app#/calendars';
   if (!calendars.isConfigured(p)) return res.redirect(`${back}?error=${encodeURIComponent(`${calendars.PROVIDERS[p].label} is not configured on the server yet`)}`);
   // Connecting on behalf of a market calendar. It has no login, so an admin of that business
   // authorises with their own account; anyone else must not be able to point it at a resource.
@@ -174,11 +176,13 @@ app.get('/oauth/:provider/start', (req, res) => {
   // The sign-in always returns to the platform's callback (the one address registered with Google
   // and Microsoft). Remember which domain it started on so the callback can hand it back there,
   // where this person's session actually is.
-  res.redirect(calendars.startAuth(p, req.user.id, target, req.hostBusiness ? B.baseFor(req.hostBusiness) : null));
+  res.redirect(calendars.startAuth(p, req.user.id, target, req.hostBusiness ? B.baseFor(req.hostBusiness) : null, partner ? 'partner' : null));
 });
 async function finishCalendarSignIn(req, res) {
   const p = req.params.provider;
-  if (req.query.error) return res.redirect(`/app#/calendars?error=${encodeURIComponent(req.query.error_description || req.query.error)}`);
+  const started = req.query.state ? calendars.stateRow(req.query.state, p) : null;
+  const partner = started?.return_to === 'partner';
+  if (req.query.error) return res.redirect(`${partner ? '/partner' : '/app#/calendars'}?error=${encodeURIComponent(req.query.error_description || req.query.error)}`);
   try {
     if (!calendars.PROVIDERS[p]) throw new HttpError(404, 'Unknown provider');
     const r = await calendars.finishAuth(p, req.query.code, req.query.state, req.user?.id, { refuseEmail: req.impersonator && req.impersonator.email });
@@ -187,9 +191,9 @@ async function finishCalendarSignIn(req, res) {
         req.session.business_id, req.impersonator.id, req.user.id, 'calendar', `Connected ${calendars.PROVIDERS[p].label}${r.email ? ` (${r.email})` : ''}`);
     }
     // Land back where they started, so connecting a market does not dump them on their own page.
-    res.redirect(`/app#/${r.forTarget ? 'sessions' : 'calendars'}?connected=${encodeURIComponent(r.email || p)}`);
+    res.redirect(`${partner ? '/partner' : `/app#/${r.forTarget ? 'sessions' : 'calendars'}`}?connected=${encodeURIComponent(r.email || p)}`);
   } catch (e) {
-    res.redirect(`/app#/calendars?error=${encodeURIComponent(e.message)}`);
+    res.redirect(`${partner ? '/partner' : '/app#/calendars'}?error=${encodeURIComponent(e.message)}`);
   }
 }
 app.get('/oauth/:provider/callback', (req, res) => {
@@ -207,6 +211,7 @@ app.get('/oauth/:provider/callback', (req, res) => {
 app.get('/oauth/:provider/finish', finishCalendarSignIn);
 
 require('./routes/events')(app);
+require('./routes/partner')(app);
 require('./routes/public')(app);
 require('./routes/admin')(app);
 
@@ -217,6 +222,7 @@ async function runJobs() {
   jobRunning = true;
   // On its own, so trouble in one of the jobs below never holds up an event reminder.
   try { await require('./services/events').runDue(); } catch (e) { console.error('[events]', e); }
+  try { await require('./services/vendors').runMessages(); } catch (e) { console.error('[vendors]', e); }
   try {
     await L.processAbandoned();
     await require('./services/crm-leads').retryFailed();

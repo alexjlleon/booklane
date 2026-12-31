@@ -271,6 +271,9 @@ function hydrateAutomation(a) {
 /** Does this automation apply to this booking? */
 function matches(a, ctx) {
   const bk = ctx._booking;
+  // A vendor's appointments have their own reminders (services/vendors.js). The company's
+  // automations are about its own tours and calls, so one only applies here when it names the page.
+  if (ctx._et && ctx._et.vendor_id && !a.event_type_ids.map(Number).includes(Number(bk.event_type_id))) return false;
   if (a.calls_only && ctx._et && ctx._et.kind === 'session') return false;
   if (a.event_type_ids.length && !a.event_type_ids.map(Number).includes(Number(bk.event_type_id))) return false;
   if (a.calendar_ids.length) {
@@ -994,7 +997,8 @@ async function sendHostChecks({ now = Date.now() } = {}) {
     const after = int(cfg.after_min, 10, 0, 720) * 60000;
     const rows = db.all(`SELECT b.*, u.phone host_phone, u.timezone host_tz, u.name host_name, u.is_resource FROM bookings b
       JOIN users u ON u.id = b.host_user_id
-      WHERE b.business_id = ? AND b.status = 'confirmed' AND b.outcome IS NULL AND b.host_check_sent_at IS NULL AND b.end_utc <= ? AND b.end_utc >= ?`,
+      WHERE b.business_id = ? AND b.status = 'confirmed' AND b.outcome IS NULL AND b.host_check_sent_at IS NULL AND b.end_utc <= ? AND b.end_utc >= ?
+        AND NOT EXISTS (SELECT 1 FROM event_types e WHERE e.id = b.event_type_id AND e.vendor_id IS NOT NULL)`,
     id, new Date(now - after).toISOString(), new Date(now - HOST_CHECK_WINDOW_MS).toISOString());
     for (const b of rows) {
       const to = sms.normalizeNumber(b.host_phone);
@@ -1029,7 +1033,8 @@ async function sendOutcomePushes({ now = Date.now() } = {}) {
   let sent = 0;
   const rows = db.all(`SELECT b.*, u.timezone host_tz, u.is_resource FROM bookings b JOIN users u ON u.id = b.host_user_id
     JOIN businesses z ON z.id = b.business_id
-    WHERE z.suspended_at IS NULL AND b.status = 'confirmed' AND b.outcome IS NULL AND b.outcome_push_at IS NULL AND b.end_utc <= ? AND b.end_utc >= ?`,
+    WHERE z.suspended_at IS NULL AND b.status = 'confirmed' AND b.outcome IS NULL AND b.outcome_push_at IS NULL AND b.end_utc <= ? AND b.end_utc >= ?
+      AND NOT EXISTS (SELECT 1 FROM event_types e WHERE e.id = b.event_type_id AND e.vendor_id IS NOT NULL)`,
   new Date(now - OUTCOME_PUSH_AFTER_MIN * 60000).toISOString(), new Date(now - HOST_CHECK_WINDOW_MS).toISOString());
   for (const b of rows) {
     const business = B.byId(b.business_id);
@@ -1208,7 +1213,9 @@ const BUILT_IN = {
   'guest:created': 'Guest invite', 'guest:rescheduled': 'Guest rescheduled notice', 'guest:cancelled': 'Guest cancellation notice',
   'guest:reassigned': 'Guest new host notice', 'guest:removed': 'Guest removed notice', 'guest:reminder': 'Guest reminder',
   'team:created': 'Team alert: new booking', 'team:rescheduled': 'Team alert: rescheduled', 'team:cancelled': 'Team alert: cancelled',
-  'team:reassigned': 'Team alert: passed on', 'team:guests': 'Team alert: guests changed',
+  'vendor:remind_3d': 'Reminder, 3 days before', 'vendor:remind_1d': 'Reminder, 1 day before', 'vendor:remind_2h': 'Reminder, 2 hours before',
+  'vendor:recap': 'How did it go? link to the vendor', 'vendor:recap_again': 'How did it go? asked again', 'vendor:recap_last': 'How did it go? last ask',
+  'team:recap': 'Team alert: vendor recap', 'team:reassigned': 'Team alert: passed on', 'team:guests': 'Team alert: guests changed',
 };
 const audienceOf = (kind) => (String(kind).startsWith('guest:') ? 'guest' : String(kind).startsWith('team:') ? 'team' : 'customer');
 const toMs = (s) => (s ? Date.parse(/[zZ]$|[+-]\d\d:?\d\d$/.test(s) ? s : `${String(s).replace(' ', 'T')}Z`) : NaN);
@@ -1236,7 +1243,7 @@ function smsLogFor(m) {
 
 function timelineFor(booking, { now = Date.now() } = {}) {
   const business = B.byId(booking.business_id);
-  const et = db.get('SELECT id, name, kind, settings FROM event_types WHERE id = ?', booking.event_type_id);
+  const et = db.get('SELECT id, name, kind, settings, vendor_id FROM event_types WHERE id = ?', booking.event_type_id);
   const host = booking.host_user_id ? db.get('SELECT name, phone, is_resource FROM users WHERE id = ?', booking.host_user_id) : null;
   const start = Date.parse(booking.start_utc);
   const end = Date.parse(booking.end_utc);
@@ -1296,7 +1303,7 @@ function timelineFor(booking, { now = Date.now() } = {}) {
       ORDER BY id`, booking.business_id, booking.email, booking.created_at, booking.created_at, only ? 1 : 0);
   }
   for (const e of emails) {
-    const item = { id: `e${e.id}`, source: 'built_in', audience: audienceOf(e.kind), channel: 'email', to: e.to_addr, name: BUILT_IN[e.kind] || 'Email', at: iso(e.created_at), preview: e.subject };
+    const item = { id: `e${e.id}`, source: 'built_in', audience: audienceOf(e.kind), channel: 'email', to: e.to_addr, name: BUILT_IN[e.kind] || BUILT_IN[String(e.kind).replace(/^team:/, '')] || 'Email', at: iso(e.created_at), preview: e.subject };
     if (e.status === 'failed' || e.status === 'held') { item.status = 'failed'; item.reason = e.error || 'the email provider rejected it'; notSent.push(item); }
     else sent.push(item);
   }
@@ -1315,15 +1322,24 @@ function timelineFor(booking, { now = Date.now() } = {}) {
 
   // ---- built-in messages still to come
   const live = booking.status === 'confirmed';
+  if (et && et.vendor_id) {
+    for (const t of db.all("SELECT id, to_addr, body, status, error, error_code, kind, created_at FROM sms_log WHERE booking_id = ? AND kind LIKE 'vendor:%' ORDER BY id", booking.id)) {
+      const item = { id: `t${t.id}`, source: 'built_in', audience: t.to_addr === sms.normalizeNumber(booking.phone) ? 'customer' : 'host', channel: 'sms', to: t.to_addr, name: BUILT_IN[t.kind] || 'Text', at: iso(t.created_at), preview: t.body };
+      if (t.status === 'failed') { item.status = 'failed'; item.reason = t.error || 'it could not be sent'; notSent.push(item); } else { item.delivery = deliveryOf(t); sent.push(item); }
+    }
+    for (const m of require('./vendors').plannedFor(booking, { now })) {
+      upcoming.push({ id: `v-${m.kind}-${m.audience}-${m.channel}`, source: 'built_in', audience: m.audience === 'vendor' ? 'host' : 'customer', channel: m.channel, to: m.to, name: BUILT_IN[`vendor:${m.kind}`], at: iso(m.at) });
+    }
+  }
   if (live && !booking.reminder_sent_at && start - 24 * 3600000 > now) {
-    const own = db.get("SELECT 1 x FROM message_automations WHERE business_id = ? AND active = 1 AND trigger = 'before' LIMIT 1", booking.business_id);
+    const own = (et && et.vendor_id) || db.get("SELECT 1 x FROM message_automations WHERE business_id = ? AND active = 1 AND trigger = 'before' LIMIT 1", booking.business_id);
     const at = iso(start - 24 * 3600000);
     if (!own && isEmail(booking.email)) upcoming.push({ id: 'reminder', source: 'built_in', audience: 'customer', channel: 'email', to: booking.email, name: BUILT_IN.reminder, at, timing: '1 day before the appointment' });
     const guests = db.json(booking.guests, []);
     if (guests.length) upcoming.push({ id: 'guest-reminder', source: 'built_in', audience: 'guest', channel: 'email', to: guests.join(', '), name: BUILT_IN['guest:reminder'], at, timing: '1 day before the appointment' });
   }
   const check = (business.settings || {}).host_check || {};
-  if (live && check.enabled && !booking.outcome && !booking.host_check_sent_at && end > now && host && !host.is_resource && B.canText(business) && sms.configured(business.id)) {
+  if (live && !(et && et.vendor_id) && check.enabled && !booking.outcome && !booking.host_check_sent_at && end > now && host && !host.is_resource && B.canText(business) && sms.configured(business.id)) {
     const to = sms.normalizeNumber(host.phone);
     if (to && !isOptedOut(business.id, to)) {
       upcoming.push({ id: 'host-check', source: 'built_in', audience: 'host', channel: 'sms', to, name: 'Host check: did the call happen?',

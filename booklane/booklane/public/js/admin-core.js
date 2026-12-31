@@ -188,6 +188,7 @@
     ['/leads', 'Leads', ICON('<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8"/>')],
     ['/bookings', 'Bookings', ICON('<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>')],
     ['/events', 'Events', ICON('<path d="M4 8a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v2a2 2 0 0 0 0 4v2a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-2a2 2 0 0 0 0-4z"/><path d="M14 6v2M14 11v2M14 16v2"/>')],
+    ['/vendors', 'Vendors', ICON('<path d="M4 3v7a3 3 0 0 0 6 0V3M7 3v18M17 3c-2 1-3 4-3 7s1 4 3 4v7"/>'), 'admin'],
     ['/quotes', 'Quotes', ICON('<path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6M9 13h6M9 17h4"/>')],
     ['/team-stats', 'Team performance', ICON('<path d="M3 3v18h18"/><path d="M7 15l4-4 3 3 5-6"/>'), 'admin'],
     ['/messages', 'Message queue', ICON('<path d="M4 4h16v12H5.2L4 17.2z"/><path d="M8 9h8M8 12h5"/>')],
@@ -264,6 +265,8 @@
     if (!A.me && !['/login', '/signup', '/forgot'].includes(path) && !/^\/(accept|reset|verify)\//.test(path)) {
       try { A.me = await A.api('GET', '/auth/me'); } catch (e) { location.hash = '#/login'; return; }
     }
+    // A vendor's login belongs to no company, so there is nothing for it here: their page is /partner.
+    if (A.me && A.me.partner && !A.me.business) { location.replace('/partner'); return; }
     let match = null, params = {};
     for (const r of A.routes) { const m = r.re.exec(path); if (m) { match = r; r.keys.forEach((k, i) => (params[k] = decodeURIComponent(m[i + 1]))); break; } }
     if (!match) { location.hash = '#/'; return; }
