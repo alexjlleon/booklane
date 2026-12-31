@@ -183,6 +183,13 @@ const byInvite = (t) => (t ? hydrate(db.get('SELECT * FROM vendors WHERE invite_
 // ---------------------------------------------------------------- what each side sees
 
 const publicVendor = (v) => ({ name: v.name, category: v.category, logo_url: v.logo_url, brand_color: v.brand_color, address: v.address, phone: v.phone, website: v.website, blurb: v.blurb, meeting: v.meeting });
+// The central page's address. A company may already have a booking page called "vendors", and that
+// one stays put: the central page takes the next free name. Every free name answers, so a link
+// already handed out keeps working if this ever changes.
+const CENTRAL = ['vendors', 'our-vendors', 'book-a-vendor'];
+const taken = (businessId, slug) => !!db.get('SELECT 1 x FROM event_types WHERE business_id = ? AND slug = ?', businessId, slug);
+const centralSlug = (businessId) => CENTRAL.find((s) => !taken(businessId, s)) || CENTRAL[2];
+const isCentral = (businessId, slug) => CENTRAL.includes(String(slug)) && !taken(businessId, slug);
 /** The central page: every vendor open for booking right now. */
 const directory = (business) => listFor(business.id).filter(isLive).map((v) => { const et = pageOf(v); return { ...publicVendor(v), slug: et.slug, duration_min: et.duration_min }; });
 
@@ -422,5 +429,5 @@ async function runMessages({ now = Date.now() } = {}) {
   return { sent };
 }
 
-module.exports = { byId, listFor, ownedBy, isPartner, pageOf, pageName, missing, isLive, create, update, archive, syncPage, sendInvite, byInvite, inviteUrl, publicVendor, directory, view,
+module.exports = { centralSlug, isCentral, byId, listFor, ownedBy, isPartner, pageOf, pageName, missing, isLive, create, update, archive, syncPage, sendInvite, byInvite, inviteUrl, publicVendor, directory, view,
   appointments, recapFor, byRecapToken, recapView, recapPairs, saveRecap, tellCompany, plannedFor, runMessages, DECISIONS, ATTENDED };

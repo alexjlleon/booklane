@@ -178,7 +178,7 @@ module.exports = function partnerRoutes(app) {
   app.get('/api/admin/vendors', (req) => {
     requireRole('admin')(req);
     const b = B.byId(bid(req));
-    return { vendors: V.listFor(b.id).map(adminView), settings: b.settings.vendors, page_url: B.pageUrl(b, 'vendors'), can_text: B.canText(b) && require('../lib/sms').configured(b.id), team_emails: B.teamEmails(b) };
+    return { vendors: V.listFor(b.id).map(adminView), settings: b.settings.vendors, page_url: B.pageUrl(b, V.centralSlug(b.id)), page_path: V.centralSlug(b.id), can_text: B.canText(b) && require('../lib/sms').configured(b.id), team_emails: B.teamEmails(b) };
   });
   app.post('/api/admin/vendors', async (req) => {
     requireRole('admin')(req);

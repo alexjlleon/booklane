@@ -152,8 +152,7 @@ module.exports = function publicRoutes(app) {
 
   app.get('/b/:slug/:event', (req, res) => {
     const b = getBusiness(req.params.slug);
-    // /<company>/vendors is the central page, unless the company has a page of its own by that name.
-    if (req.params.event === 'vendors' && !db.get("SELECT 1 x FROM event_types WHERE business_id = ? AND slug = 'vendors' AND active = 1", b.id)) return vendorsPage(b, req, res);
+    if (VENDORS.isCentral(b.id, req.params.event)) return vendorsPage(b, req, res);
     const et = getEventType(b, req.params.event);
     const style = FSTYLE.bookingStyle(et.settings);
     const fonts = FSTYLE.styleFontLinks(style);
