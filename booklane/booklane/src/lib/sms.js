@@ -33,6 +33,23 @@ function businessesForAccount(accountSid) {
   return db.all("SELECT business_id FROM business_credentials WHERE key = 'TWILIO_ACCOUNT_SID' AND lower(trim(value)) = ? ORDER BY business_id", want).map((r) => r.business_id);
 }
 
+/** Other companies holding this company's Twilio account, number or messaging service. Empty, always. */
+function sharedWith(businessId, c = credsOf(businessId)) {
+  const mine = [['TWILIO_ACCOUNT_SID', c.sid], ['TWILIO_FROM_NUMBER', c.from], ['TWILIO_MESSAGING_SERVICE_SID', c.service]].filter(([, v]) => v);
+  if (!businessId || !mine.length) return [];
+  const db = require('../db');
+  const out = new Set();
+  for (const [key, value] of mine) {
+    const want = key === 'TWILIO_FROM_NUMBER' ? (normalizeNumber(value) || value) : value;
+    for (const r of db.all('SELECT business_id, value FROM business_credentials WHERE key = ? AND business_id != ?', key, businessId)) {
+      const theirs = String(r.value || '').trim();
+      const same = key === 'TWILIO_FROM_NUMBER' ? (normalizeNumber(theirs) || theirs) === want : theirs.toLowerCase() === String(want).toLowerCase();
+      if (theirs && same) out.add(r.business_id);
+    }
+  }
+  return [...out];
+}
+
 class SmsError extends Error {
   constructor(message, { status, code } = {}) { super(message); this.status = status; this.code = code; }
 }
@@ -115,6 +132,14 @@ function request(creds, path, params, { timeoutMs = 20000, method = 'POST' } = {
 async function sendSms({ businessId, to, body, statusCallback, mediaUrl }) {
   const c = credsOf(businessId);
   if (!complete(c)) throw new SmsError('Text messaging is not set up for this company yet.', { code: 'not_configured' });
+  // The second lock. Saving an account another company already has is refused on the Integrations
+  // screen; if two companies ever held the same account, number or messaging service anyway,
+  // neither sends from it until that is put right. A text held back beats a text from the wrong company.
+  const others = sharedWith(businessId, c);
+  if (others.length) {
+    console.error(`[isolation] text NOT sent: company ${businessId} has the same Twilio account, number or messaging service as company ${others.join(', ')}`);
+    throw new SmsError('Texting is paused: this Twilio account or number is also saved on another company. Each company needs its own.', { code: 'shared_account' });
+  }
   const number = normalizeNumber(to);
   if (!number) throw new SmsError('That does not look like a mobile number.', { code: 'bad_number' });
   const text = String(body || '').trim();
@@ -178,4 +203,4 @@ const fetchMessage = (businessId, messageSid) => { const c = credsOf(businessId)
 const account = (businessId) => { const c = credsOf(businessId); return request(c, `/2010-04-01/Accounts/${encodeURIComponent(c.sid)}.json`, null, { method: 'GET' }); };
 const lookupNumber = (businessId, number) => { const c = credsOf(businessId); return request(c, `/2010-04-01/Accounts/${encodeURIComponent(c.sid)}/IncomingPhoneNumbers.json?PhoneNumber=${encodeURIComponent(number)}`, null, { method: 'GET' }); };
 
-module.exports = { SmsError, SID_RE, configured, credsOf, sender, businessesForAccount, sendSms, normalizeNumber, segmentInfo, verifyWebhook, verifyForAccount, keywordOf, account, lookupNumber, fetchMessage, statusUrl };
+module.exports = { SmsError, SID_RE, configured, credsOf, sender, businessesForAccount, sharedWith, sendSms, normalizeNumber, segmentInfo, verifyWebhook, verifyForAccount, keywordOf, account, lookupNumber, fetchMessage, statusUrl };

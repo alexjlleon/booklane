@@ -165,3 +165,11 @@ test('connecting a calendar from the vendor page comes back to it', async () => 
   db.run("INSERT INTO oauth_states (state, user_id, provider, return_to, created_at) VALUES ('st1', ?, 'google', 'partner', ?)", uid, Date.now());
   assert.match((await req('GET', '/oauth/google/finish?state=st1&error=access_denied', null, partner)).location, /^\/partner\?error=/);
 });
+
+test('an upcoming vendor booking is not reported as crossing companies', async () => {
+  const ISO = require('../src/services/isolation');
+  const v = V.create(require('../src/services/business').byId(biz.id), { name: 'Second Kitchen', email: 'two@kitchen.test' });
+  db.run("INSERT INTO bookings (business_id, event_type_id, host_user_id, token, start_utc, end_utc, name, email) VALUES (?,?,?,'iso-1','2099-01-01T16:00:00.000Z','2099-01-01T17:00:00.000Z','Kim','kim@cust.test')", biz.id, v.event_type_id, v.user_id);
+  const a = ISO.audit();
+  assert.deepEqual(a.found, {});
+});
