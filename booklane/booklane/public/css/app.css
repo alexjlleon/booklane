@@ -590,3 +590,24 @@ body.form-page.is-embed.has-custom-bg { background-color: var(--bg); }
 .hc-choice:disabled { opacity: .6; cursor: default; }
 .hc-label { font-weight: 700; font-size: 16px; }
 .hc-hint { font-size: 13px; color: var(--muted); }
+
+/* ---------- RSVP events ---------- */
+.ev-card { max-width: 980px; grid-template-columns: 380px minmax(0, 1fr); }
+.ev-narrow { grid-template-columns: 1fr; max-width: 560px; }
+.ev-narrow .booker-main { min-height: 0; } .ev-narrow .biz { margin-bottom: 18px; }
+.ev-image { display: block; width: calc(100% + 56px); margin: -28px -28px 0; aspect-ratio: 16 / 10; object-fit: cover; }
+.ev-facts { display: flex; flex-direction: column; gap: 14px; font-size: 14.5px; color: var(--ink-2); }
+.ev-facts > div { display: flex; gap: 12px; align-items: flex-start; } .ev-facts b { color: var(--ink); }
+.ev-facts svg { width: 20px; height: 20px; color: var(--brand); flex: none; margin-top: 2px; }
+.ev-summary { margin: 0; color: var(--ink-2); overflow-wrap: anywhere; }
+.ev-left { margin: -6px 0 16px; } .ev-consent { margin: -2px 0 16px; } .ev-note { margin: 12px 0 0; text-align: center; }
+.ev-hp { position: absolute; left: -9999px; height: 1px; overflow: hidden; }
+.ev-done { padding: 6px 0 18px; } .ev-here { margin-bottom: 22px; padding-block: 18px; font-size: 18px; } .ev-h3 { font-size: 18px; margin-bottom: 14px; }
+.ev-details { margin-top: 20px; padding: 16px 18px; background: var(--surface-2); border: 1px solid var(--line); border-radius: 14px; overflow-wrap: anywhere; }
+.ev-details h3 { font-size: 15px; } .ev-details p { margin: 6px 0 0; }
+.ev-cal { margin-top: 20px; } .ev-manage { margin-top: 22px; padding-top: 18px; border-top: 1px solid var(--line); text-align: center; } .ev-manage .field { text-align: left; }
+.ev-walk { margin-top: 8px; }
+.ev-sign { max-width: 640px; margin: 0 auto; padding: 48px 24px; text-align: center; } .ev-sign .biz { justify-content: center; margin-bottom: 28px; }
+.ev-sign h1 { font-size: 40px; } .ev-sign-lead { font-size: 24px; margin: 12px 0 20px; } .ev-qr svg { width: min(100%, 420px); display: block; margin: 0 auto; } .ev-print { margin-top: 16px; }
+@media (max-width: 860px) { .ev-card, .ev-narrow { grid-template-columns: 1fr; } .ev-image { width: calc(100% + 32px); margin: -18px -16px 0; aspect-ratio: 16 / 8; } }
+@media print { .ev-print, .powered { display: none; } body { background: #fff; } }

@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   const { esc, api, $, $$ } = A;
-  const STATUSES = ['partial', 'booked', 'quoted', 'contract_requested', 'callback_requested', 'contacted', 'won', 'lost'];
+  const STATUSES = ['partial', 'new', 'booked', 'quoted', 'contract_requested', 'callback_requested', 'contacted', 'won', 'lost'];
 
   // ---------- Auth ----------
   // On a company's own domain this is that company's login: no sign-up, and its name on the page.
@@ -323,12 +323,12 @@
         <div class="panel"><div class="panel-head"><form class="filters" id="lf">
           <input class="input" name="q" placeholder="Search name, email, phone" value="${esc(q.q || '')}">
           <select class="select" name="status">${opts(STATUSES, q.status, 'All statuses')}</select>
-          <select class="select" name="source">${opts(['booking', 'quote'], q.source, 'All forms')}</select>
+          <select class="select" name="source">${opts(['booking', 'quote', 'event'], q.source, 'All forms')}</select>
           <label class="toggle small"><input type="checkbox" name="hide_anonymous" ${qs.get('hide_anonymous') === '1' ? 'checked' : ''}><span class="sw"></span><span>Only with contact info</span></label>
         </form><span class="small muted">${d.total} lead${d.total === 1 ? '' : 's'}</span></div>
         ${d.rows.length ? `<div class="table-wrap"><table class="t"><thead><tr>${canDelete() ? pick.head() : ''}<th>Name</th><th>Status</th><th>Form</th><th>Progress</th><th>Value / call</th><th>Last active</th></tr></thead><tbody>
           ${d.rows.map((l) => `<tr class="click" data-lead="${l.id}">${canDelete() ? pick.cell(l.id) : ''}<td><b>${esc(A.name(l))}</b><div class="small muted">${esc([l.email, l.phone].filter(Boolean).join(' · '))}</div></td>
-            <td>${A.pill(l.status)}</td><td class="small">${esc(l.source === 'quote' ? 'Quote builder' : l.event_name || 'Booking')}</td><td>${stepDots(l)}</td>
+            <td>${A.pill(l.status)}</td><td class="small">${esc(l.source === 'quote' ? 'Quote builder' : l.source === 'event' ? (l.answers || {}).event || 'Event' : l.event_name || 'Booking')}</td><td>${stepDots(l)}</td>
             <td class="small">${l.quote_total ? `<b>${A.money(l.quote_total)}</b>` : ''}${l.booking_start ? `<div>${esc(A.dt(l.booking_start))}</div>` : ''}${!l.quote_total && !l.booking_start && l.answers.requested_time ? `<span class="muted">Wanted ${esc(l.answers.requested_time.split(' (')[0])}</span>` : ''}</td>
             <td class="small muted">${esc(A.ago(l.last_activity_at))}</td></tr>`).join('')}</tbody></table></div>
           <div class="row between" style="margin-top:14px">${d.page > 1 ? `<button class="btn btn-ghost btn-sm" data-page="${d.page - 1}">← Newer</button>` : '<span></span>'}${d.page * d.per < d.total ? `<button class="btn btn-ghost btn-sm" data-page="${d.page + 1}">Older →</button>` : ''}</div>`
@@ -365,7 +365,7 @@
       const reached = l.status === 'partial' ? l.max_step_index + 1 : d.steps.length;
       const utm = Object.entries((l.meta && l.meta.utm) || {});
       return `<div class="topbar"><div><a href="#/leads" class="small">← Leads</a><h1 style="margin-top:6px">${esc(A.name(l))}</h1>
-          <div class="sub">${A.pill(l.status)} · ${esc(l.source === 'quote' ? 'Quote builder' : (d.event_type || {}).name || 'Booking')} · started ${esc(A.ago(l.created_at))}</div></div>
+          <div class="sub">${A.pill(l.status)} · ${esc(l.source === 'quote' ? 'Quote builder' : l.source === 'event' ? (l.answers || {}).event || 'Event' : (d.event_type || {}).name || 'Booking')} · started ${esc(A.ago(l.created_at))}</div></div>
         <div class="tools">
           ${l.phone ? `<a class="btn btn-ghost btn-sm" href="tel:${esc(l.phone)}">Call</a><a class="btn btn-ghost btn-sm" href="sms:${esc(l.phone)}">Text</a>` : ''}
           ${l.email ? `<a class="btn btn-ghost btn-sm" href="mailto:${esc(l.email)}">Email</a>` : ''}

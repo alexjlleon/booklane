@@ -53,6 +53,9 @@ app.pre((req, res) => {
     return;
   }
   if (PLATFORM_PATHS.has(first)) return;
+  // A guest's own RSVP and an event's check-in page. Only with something after it, so a booking
+  // page a company has already named "rsvp" or "checkin" keeps working.
+  if ((first === 'rsvp' || first === 'checkin') && second) return;
   req.path = `/b/${slug}${req.path}`;
 });
 
@@ -94,7 +97,7 @@ require('./routes/site')(app);
 app.get('/app', (req, res) => res.html(page({ title: `${req.hostBusiness ? `${req.hostBusiness.name} · ` : ''}${APP_NAME} dashboard`,
   // On a company's own domain the login screen is that company's, so it does not offer sign-up.
   data: { companyDomain: req.hostBusiness ? { name: req.hostBusiness.name } : null, allowSignup: process.env.ALLOW_SIGNUP !== 'false' && !req.hostBusiness, supportEmail: process.env.SUPPORT_EMAIL || 'alex@weddingsunlimited.com' },
-  scripts: ['pricing.js', 'admin-core.js', 'admin-main.js', 'admin-setup.js', 'admin-business.js', 'admin-org.js', 'admin-sessions.js', 'admin-forms.js', 'admin-messaging.js', 'admin-integrations.js', 'admin-team.js', 'admin-platform.js', 'app-native.js'], styles: ['app.css', 'admin.css'], bodyClass: 'admin',
+  scripts: ['pricing.js', 'admin-core.js', 'admin-main.js', 'admin-setup.js', 'admin-business.js', 'admin-org.js', 'admin-sessions.js', 'qr.js', 'admin-events.js', 'admin-forms.js', 'admin-messaging.js', 'admin-integrations.js', 'admin-team.js', 'admin-platform.js', 'app-native.js'], styles: ['app.css', 'admin.css'], bodyClass: 'admin',
   // "Add to Home Screen" on a phone opens this as a full-screen app with the Availvo icon.
   head: '<link rel="manifest" href="/static/app.webmanifest"><link rel="apple-touch-icon" href="/static/img/availvo-180.png"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Availvo">' })));
 
@@ -140,6 +143,17 @@ app.get('/app/booking-preview/:id', (req, res) => {
   res.html(page({ title: 'Booking page preview', business: b, bodyClass: 'form-page booking-page',
     scripts: ['common.js', 'look.js', 'scheduler.js', 'booking.js'],
     data: Object.assign(data, { preview: true }) }));
+});
+
+// How an RSVP event's page will look, before it is switched on. Nothing can be submitted from it.
+app.get('/app/event-preview/:id', (req, res) => {
+  requireAuth(req);
+  if (!req.membership) throw new HttpError(403, 'Create or join a business first');
+  const EV = require('./services/events');
+  const b = B.byId(req.membership.id);
+  const ev = EV.byId(b.id, req.params.id);
+  if (!ev) throw new HttpError(404, 'Event not found');
+  res.html(require('./routes/events').eventPage(b, ev, { preview: true }));
 });
 
 app.get('/oauth/:provider/start', (req, res) => {
@@ -192,6 +206,7 @@ app.get('/oauth/:provider/callback', (req, res) => {
 });
 app.get('/oauth/:provider/finish', finishCalendarSignIn);
 
+require('./routes/events')(app);
 require('./routes/public')(app);
 require('./routes/admin')(app);
 
@@ -200,6 +215,8 @@ let jobRunning = false;
 async function runJobs() {
   if (jobRunning) return;
   jobRunning = true;
+  // On its own, so trouble in one of the jobs below never holds up an event reminder.
+  try { await require('./services/events').runDue(); } catch (e) { console.error('[events]', e); }
   try {
     await L.processAbandoned();
     await require('./services/crm-leads').retryFailed();
