@@ -222,12 +222,12 @@ async function runJobs() {
   jobRunning = true;
   // On its own, so trouble in one of the jobs below never holds up an event reminder.
   try { await require('./services/events').runDue(); } catch (e) { console.error('[events]', e); }
+  try { await require('./services/vendors').runMessages(); } catch (e) { console.error('[vendors]', e); }
   try {
     await L.processAbandoned();
     await require('./services/crm-leads').retryFailed();
     await BK.sendReminders();
     await BK.sendHostReminders();
-    await require('./services/vendors').runMessages();
     await MSG.processDue();
     await MSG.sendHostChecks();
     await MSG.sendOutcomePushes();
