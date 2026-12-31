@@ -123,6 +123,7 @@ async function submitQuote(business, q, lead) {
   });
   if (business.settings.notifications.notify_on_quote) await notifyTeam(business, fresh, lead, `New quote: ${L.leadName(lead)} · ${money(fresh.total, business.settings.quote.currency)}`, 'A customer built a quote');
   await sendWebhook(business, 'quote.submitted', { quote: quotePayload(fresh, business), lead: L.leadPayload(db.get('SELECT * FROM leads WHERE id = ?', lead.id)) }, lead.id);
+  require('./crm-leads').queue(business, lead, { kind: 'quote' });
   return fresh;
 }
 

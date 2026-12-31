@@ -2,6 +2,12 @@
 // Default settings for businesses and event types. Stored settings are deep-merged over these.
 
 const BUSINESS_SETTINGS = {
+  // Vendors customers can book through this company (services/vendors.js).
+  vendors: {
+    page_title: '', page_intro: '',
+    remind_3d: true, remind_1d: true, remind_2h: true, texts: true,
+    recap_after_min: 30, recap_emails: [], notify_on_booking: false,
+  },
   tagline: 'Book a quick call or build your own quote in minutes.',
   about: '',
   urgency_text: '',
@@ -93,6 +99,25 @@ const BUSINESS_SETTINGS = {
   },
 };
 
+// Asked when a customer books a vendor (a tasting at the caterer's own place).
+const VENDOR_STEPS = (business, vendor, meeting) => [
+  { key: 'schedule', type: 'schedule', title: `Pick a time for your ${meeting}`, subtitle: '' },
+  {
+    key: 'contact', type: 'contact', title: 'Who is coming?',
+    subtitle: `We share this with ${vendor} so they can get ready for you. By giving your mobile number you agree to texts about this ${meeting} from ${business}. Reply STOP to opt out.`,
+    fields: { first_name: 'required', last_name: 'required', email: 'required', phone: 'required', sms_consent: 'hidden' },
+  },
+  {
+    key: 'details', type: 'questions', title: 'A few details', subtitle: 'So they can prepare the right things for you.',
+    questions: [
+      { id: 'event_date', label: 'Your event date', type: 'date', options: [], required: false, display: 'list' },
+      { id: 'event_guest_count', label: 'About how many guests at your event?', type: 'number', options: [], required: false, display: 'list' },
+      { id: 'people_attending', label: `How many people are coming to the ${meeting}?`, type: 'number', options: [], required: false, display: 'list' },
+      { id: 'allergies_and_requests', label: 'Allergies, dietary needs or anything you would love to see?', type: 'textarea', options: [], required: false, display: 'list' },
+    ],
+  },
+];
+
 const DEFAULT_STEPS = () => [
   { key: 'schedule', type: 'schedule', title: 'Pick a time that works for you', subtitle: '' },
   {
@@ -180,4 +205,4 @@ const DEFAULT_SESSION_PRODUCTS = [
   { name: 'Anniversary Session', slug: 'anniversary-session', duration_min: 90, description: 'Celebrate the year with new portraits.' },
 ];
 
-module.exports = { BUSINESS_SETTINGS, DEFAULT_STEPS, QUICK_DATE_STEPS, SESSION_SETTINGS, SESSION_STEPS, DEFAULT_MARKETS, DEFAULT_SESSION_PRODUCTS, LOCATION_TYPES };
+module.exports = { VENDOR_STEPS, BUSINESS_SETTINGS, DEFAULT_STEPS, QUICK_DATE_STEPS, SESSION_SETTINGS, SESSION_STEPS, DEFAULT_MARKETS, DEFAULT_SESSION_PRODUCTS, LOCATION_TYPES };

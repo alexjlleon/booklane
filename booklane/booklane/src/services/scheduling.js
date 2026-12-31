@@ -4,6 +4,13 @@ const T = require('../lib/time');
 const calendars = require('./calendars');
 
 function hostsFor(eventTypeId) {
+  // A vendor's page is taken by that vendor alone. They are not on the company's team, so this is
+  // read from the vendor itself and never from the page's host list.
+  const page = db.get('SELECT vendor_id, business_id FROM event_types WHERE id = ?', eventTypeId);
+  if (page && page.vendor_id) {
+    return db.all(`SELECT u.id, u.name, u.email, u.timezone FROM vendors v JOIN users u ON u.id = v.user_id
+      WHERE v.id = ? AND v.business_id = ? AND v.archived_at IS NULL`, page.vendor_id, page.business_id);
+  }
   // Only people on the page's own company. Someone who is not on that team is never offered,
   // whatever the host list says, so a call can never land with another company's person.
   return db.all(`SELECT u.id, u.name, u.email, u.timezone FROM users u JOIN event_type_hosts h ON h.user_id = u.id

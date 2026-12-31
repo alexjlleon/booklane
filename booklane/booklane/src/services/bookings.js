@@ -104,19 +104,26 @@ function bookingView(b) {
   const host = b.host_user_id ? db.get('SELECT id, name, email, is_resource FROM users WHERE id = ?', b.host_user_id) : null;
   // A market or designer calendar is not a person: its address is a placeholder, so never mail it.
   if (host?.is_resource) host.email = null;
-  return { b, et, business, host };
+  // Booked with an outside vendor: the page and every message carry both names.
+  const vendor = et?.vendor_id ? require('./vendors').byId(et.vendor_id) || null : null;
+  return { b, et, business, host, vendor };
 }
+
+// The name on a booking's messages. A vendor's page is already called "Tasting with <vendor>".
+const summaryOf = (et, business, noun) => (et?.vendor_id ? et.name : `${et?.name || cap(noun)} with ${business.name}`);
+// The company as a message shows it: "Magnolia Bells × Oak & Ember" when a vendor is involved.
+const shownAs = (business, vendor) => (vendor ? { ...business, name: `${business.name} × ${vendor.name}` } : business);
 
 // What a guest receives. Deliberately has no manage link and no manage link in its invite: that
 // link can move or cancel the call, and only the customer who booked it should hold it.
 async function sendGuestEmails(kind, booking, recipients) {
   if (!recipients.length) return;
-  const { b, et, business, host } = bookingView(booking);
+  const { b, et, business, host, vendor } = bookingView(booking);
   const tz = b.invitee_tz || business.timezone;
   const start = Date.parse(b.start_utc), end = Date.parse(b.end_utc);
   const when = T.formatDateTime(start, tz);
   const noun = nounOf(et);
-  const summary = `${et?.name || cap(noun)} with ${business.name}`;
+  const summary = summaryOf(et, business, noun);
   const inviter = b.name || b.email;
   const off = kind === 'cancelled' || kind === 'removed';
   const copy = {
@@ -135,7 +142,7 @@ async function sendGuestEmails(kind, booking, recipients) {
     await sendEmail({
       bookingId: b.id, kind: `guest:${kind}`,
       to: email, businessId: business.id, fromName: business.name, replyTo: host?.email || business.email, subject: copy.subject,
-      html: layout(business, {
+      html: layout(shownAs(business, vendor), {
         heading: copy.heading,
         body: rows([['What', summary], ['When', when], ['Where', b.location], ['With', host?.name], ['Invited by', inviter]]) +
           (off ? '' : `<p><a href="${googleCalendarLink({ start, end, summary, location: b.location, description: `Invited by ${inviter}` })}">Add to Google Calendar</a>. To change the time, please ask ${esc(inviter)}.</p>`),
@@ -148,19 +155,19 @@ async function sendGuestEmails(kind, booking, recipients) {
 const bookingUid = (b) => `booking-${b.id}-${b.token.slice(0, 8)}@booklane`;
 
 async function sendBookingEmails(kind, booking, { oldHost, notifyCustomer = true } = {}) {
-  const { b, et, business, host } = bookingView(booking);
+  const { b, et, business, host, vendor } = bookingView(booking);
   const tz = b.invitee_tz || business.timezone;
   const start = Date.parse(b.start_utc), end = Date.parse(b.end_utc);
   const when = T.formatDateTime(start, tz);
   const manage = B.linkFor(business, `/booking/${b.token}`);
   const noun = nounOf(et);
-  const summary = `${et?.name || cap(noun)} with ${business.name}`;
+  const summary = summaryOf(et, business, noun);
   const answers = db.json(b.answers, {});
   const guests = guestsOf(b);
   const ics = buildIcs({ uid: bookingUid(b), start, end, summary, description: `Manage: ${manage}`, location: b.location,
     organizerName: business.name, organizerEmail: host?.email, attendeeName: b.name, attendeeEmail: b.email, guests, cancelled: kind === 'cancelled', sequence: kind === 'rescheduled' || kind === 'reassigned' ? 1 : kind === 'cancelled' ? 2 : 0 });
   // The host's phone, if they have the app. Only the person whose call it is: the team inbox is email.
-  if (host && !host.is_resource) {
+  if (host && !host.is_resource && !vendor) {
     const short = T.formatDateTime(start, business.timezone, { weekday: 'short', month: 'short', year: undefined, timeZoneName: 'short' });
     const titles = { created: 'New call booked', rescheduled: 'Call moved', cancelled: 'Call cancelled', reassigned: `${oldHost?.name || 'A teammate'} passed you a call` };
     PUSH.notify([host.id], 'bookings', { title: titles[kind], body: `${b.name || 'Someone'} · ${et?.name || 'Call'} · ${short}`, url: kind === 'cancelled' ? '/app#/bookings' : `/app#/bookings?focus=${b.id}` });
@@ -171,9 +178,9 @@ async function sendBookingEmails(kind, booking, { oldHost, notifyCustomer = true
     bookingId: b.id, kind,
     to: b.email, businessId: business.id, fromName: business.name, replyTo: host?.email || business.email,
     subject: kind === 'cancelled' ? `Cancelled: ${summary}` : kind === 'reassigned' ? `Update: ${summary} on ${when} is now with ${host?.name || 'a teammate'}` : kind === 'rescheduled' ? `Rescheduled: ${summary} on ${when}` : `Confirmed: ${summary} on ${when}`,
-    html: layout(business, {
+    html: layout(shownAs(business, vendor), {
       heading: headings[kind],
-      body: rows([['What', summary], ['When', when], ['Where', b.location], ['With', host?.name], ['Guests', guests.join(', ')]]) +
+      body: rows([['What', summary], ['When', when], ['Where', b.location], ['With', vendor ? vendor.name : host?.name], ['Their phone', vendor?.phone], ['Guests', guests.join(', ')]]) +
         (kind !== 'cancelled' ? `<p>Need to make a change? <a href="${manage}">Reschedule or cancel</a>. <a href="${googleCalendarLink({ start, end, summary, location: b.location, description: manage })}">Add to Google Calendar</a>.</p>` : ''),
       cta: kind === 'cancelled' ? { label: 'Book a new time', url: B.pageUrl(business, et?.slug || '') } : null,
     }),
@@ -184,27 +191,29 @@ async function sendBookingEmails(kind, booking, { oldHost, notifyCustomer = true
   // Booked, moved and cancelled calls go to the person the call is with. The team inbox (the
   // admins, unless the company listed other addresses) only hears about them when the company asks
   // for that, or when the booking has no host to tell.
-  const hostOnly = business.settings.notifications.booking_emails_to !== 'team' && !!(host?.email || oldHost?.email);
+  // A vendor is an outsider: they are mailed on their own, and the company separately if it asked to be.
+  const hostOnly = !!vendor || business.settings.notifications.booking_emails_to !== 'team' && !!(host?.email || oldHost?.email);
   const team = new Set(kind === 'reassigned' || hostOnly ? [] : B.teamEmails(business));
   if (host?.email) team.add(host.email);
   if (oldHost?.email) team.add(oldHost.email);
+  if (vendor && business.settings.vendors.notify_on_booking) await require('./vendors').tellCompany(kind, b);
   // The always-invited are on the event itself, so they hear about it whatever the team setting is.
   const always = alwaysOf(b);
   const custom = String(b.email || '').toLowerCase();
-  const to = new Set(business.settings.notifications.notify_on_booking || kind !== 'created' ? team : []);
+  const to = new Set(vendor || business.settings.notifications.notify_on_booking || kind !== 'created' ? team : []);
   for (const p of always) if (p.email !== custom) to.add(p.email);
   if (to.size) {
     await sendEmail({
       bookingId: b.id, kind: `team:${kind}`,
       to: [...to], businessId: business.id,
       subject: `${kind === 'created' ? 'New booking' : kind === 'rescheduled' ? 'Rescheduled' : kind === 'reassigned' ? `Passed to ${host?.name}` : 'Cancelled'}: ${b.name} · ${T.formatDateTime(start, business.timezone, { weekday: 'short', month: 'short', year: undefined })}`,
-      html: layout(business, {
-        heading: kind === 'created' ? 'New call booked' : kind === 'rescheduled' ? 'A call was rescheduled' : kind === 'reassigned' ? `${esc(oldHost?.name || 'Someone')} passed this call to ${esc(host?.name || 'a teammate')}` : 'A call was cancelled',
+      html: layout(shownAs(business, vendor), {
+        heading: vendor ? `${cap(esc(noun))} ${kind === 'created' ? 'booked' : kind === 'rescheduled' ? 'moved' : 'cancelled'}` : kind === 'created' ? 'New call booked' : kind === 'rescheduled' ? 'A call was rescheduled' : kind === 'reassigned' ? `${esc(oldHost?.name || 'Someone')} passed this call to ${esc(host?.name || 'a teammate')}` : 'A call was cancelled',
         body: rows([['Event', et?.name], ['When', T.formatDateTime(start, business.timezone)], ['Host', host?.name], ...(kind === 'reassigned' ? [['Was with', oldHost?.name], ['Note', b.handoff_note]] : []), ['Name', b.name], ['Email', b.email], ['Phone', b.phone], ['Guests', guests.join(', ')], ['Always invited', always.map((p) => p.name || p.email).join(', ')], ['Location', b.location],
           ['Reason', b.cancel_reason], ...L.answersToPairs(answers)]),
-        cta: { label: 'Open in dashboard', url: B.linkFor(business, '/app#/bookings') },
+        cta: vendor ? { label: 'See your appointments', url: B.linkFor(business, '/partner') } : { label: 'Open in dashboard', url: B.linkFor(business, '/app#/bookings') },
       }),
-      attachments: [{ filename: 'invite.ics', content: always.length ? buildIcs({ uid: bookingUid(b), start, end, summary, description: `Manage: ${B.linkFor(business, '/app#/bookings')}`, location: b.location,
+      attachments: [{ filename: 'invite.ics', content: always.length ? buildIcs({ uid: bookingUid(b), start, end, summary, description: `Manage: ${B.linkFor(business, vendor ? '/partner' : '/app#/bookings')}`, location: b.location,
         organizerName: business.name, organizerEmail: host?.email, attendeeName: b.name, attendeeEmail: b.email, guests: eventGuests(b, b.host_user_id), cancelled: kind === 'cancelled', sequence: kind === 'rescheduled' || kind === 'reassigned' ? 1 : kind === 'cancelled' ? 2 : 0 }) : ics }],
     });
   }
@@ -229,7 +238,7 @@ function assertFree(et, hostId, startMs, endMs, excludeId = 0) {
 // `byTeam: { hostId }` is someone on the team entering the booking themselves: it goes to the
 // person they chose at whatever time they typed, so the page's open times, the contact step's
 // required fields and the host's calendar are not consulted. Only a name and an email are needed.
-async function createBooking({ business, et, startIso, tz, contact = {}, answers = {}, guests, lead, quote, restrictHostIds, placeId, contactEt, countSteps, byTeam }) {
+async function createBooking({ business, et, startIso, tz, contact = {}, answers = {}, guests, lead, quote, restrictHostIds, placeId, contactEt, countSteps, byTeam, crmLead }) {
   const startMs = Date.parse(startIso);
   if (!Number.isFinite(startMs)) throw new HttpError(400, 'Pick a valid time');
   if (!T.isValidTz(tz)) tz = business.timezone;
@@ -271,7 +280,7 @@ async function createBooking({ business, et, startIso, tz, contact = {}, answers
     summary: `${et.name}: ${name || contact.email}`, start: startMs, end: endMs, attendeeEmail: contact.email, attendeeName: name, guests: eventGuests({ email: contact.email, guests: JSON.stringify(guestList), always_invited: JSON.stringify(always) }, hostId), timezone: tz,
     location: PLACES.placeText(place, contact), locationType: place.type,
     description: [`Booked via ${business.name}`, contact.phone ? `Phone: ${contact.phone}` : '', ...L.answersToPairs(cleanAnswers).map(([k, v]) => `${k}: ${v}`),
-      quote ? `Quote: ${B.linkFor(business, `/q/${quote.token}`)}` : '', `Manage: ${B.linkFor(business, '/app#/bookings')}`].filter(Boolean).join('\n'),
+      quote ? `Quote: ${B.linkFor(business, `/q/${quote.token}`)}` : '', `Manage: ${B.linkFor(business, et.vendor_id ? '/partner' : '/app#/bookings')}`].filter(Boolean).join('\n'),
   });
   if (ext) db.run('UPDATE bookings SET external_events = ?, location = ? WHERE id = ?', JSON.stringify([ext]), PLACES.placeText(place, contact, ext.join_url), bookingId);
 
@@ -288,7 +297,12 @@ async function createBooking({ business, et, startIso, tz, contact = {}, answers
   }
   sendBookingEmails('created', booking).catch((e) => console.error('[booking email]', e));
   const payload = { booking: bookingPayload(booking), lead: lead ? L.leadPayload(db.get('SELECT * FROM leads WHERE id = ?', lead.id)) : null };
-  sendWebhook(business, 'booking.created', payload, lead?.id).then(() => lead && sendWebhook(business, 'lead.completed', payload.lead, lead.id)).catch((e) => console.error('[webhook]', e));
+  // The company's webhooks feed its sales tools, which have no way to tell a vendor's tasting apart.
+  if (!et.vendor_id) sendWebhook(business, 'booking.created', payload, lead?.id).then(() => lead && sendWebhook(business, 'lead.completed', payload.lead, lead.id)).catch((e) => console.error('[webhook]', e));
+  // A call on a sales page is a sales lead for the CRM, whoever entered it. A form that booked it
+  // says for itself whether it is a sales form; planning pages are never sent.
+  const CRM = require('./crm-leads');
+  if (lead && (crmLead !== undefined ? crmLead : CRM.pageIsSales(et))) CRM.queue(business, lead, { kind: 'booking', booking });
   return booking;
 }
 
@@ -308,7 +322,7 @@ async function cancelBooking(booking, reason, by = 'invitee') {
   // Nothing scheduled should still go out for an appointment that is not happening.
   try { MSG.cancelQueued(b.id); MSG.scheduleFor(b, 'cancelled'); } catch (e) { console.error('[messaging cancel]', e.message); }
   sendBookingEmails('cancelled', b).catch((e) => console.error('[booking email]', e));
-  sendWebhook(business, 'booking.cancelled', bookingPayload(b), b.lead_id).catch((e) => console.error('[webhook]', e));
+  if (!bookingView(b).vendor) sendWebhook(business, 'booking.cancelled', bookingPayload(b), b.lead_id).catch((e) => console.error('[webhook]', e));
   return b;
 }
 
@@ -373,7 +387,7 @@ async function rescheduleBooking(booking, startIso, tz, { anyTime = false, resto
   for (const ext of restore ? [] : oldExternal) await calendars.deleteEvent(ext);
   const b = db.get('SELECT * FROM bookings WHERE id = ?', booking.id);
   const ext = await calendars.createEvent(hostId, { summary: `${et.name}: ${b.name || b.email}`, start: startMs, end: endMs, attendeeEmail: b.email, attendeeName: b.name, guests: eventGuests(b, hostId),
-    timezone: b.invitee_tz, location: b.location, locationType: PLACES.placeFor(et, b.place_id).type, description: `Rescheduled booking. Manage: ${B.linkFor(B.byId(b.business_id), '/app#/bookings')}` });
+    timezone: b.invitee_tz, location: b.location, locationType: PLACES.placeFor(et, b.place_id).type, description: `Rescheduled booking. Manage: ${B.linkFor(B.byId(b.business_id), et.vendor_id ? '/partner' : '/app#/bookings')}` });
   if (ext) db.run('UPDATE bookings SET external_events = ?, location = CASE WHEN ? IS NOT NULL THEN ? ELSE location END WHERE id = ?', JSON.stringify([ext]), ext.join_url, ext.join_url, b.id);
   const business = B.byId(b.business_id);
   if (b.lead_id) B.logActivity(business.id, b.lead_id, 'booking', `Call ${restore ? `brought back (it was ${booking.status}) and set for` : 'rescheduled to'} ${T.formatDateTime(startMs, business.timezone)}`);
@@ -446,7 +460,7 @@ async function tellHostGuestsChanged(b, change, email) {
   await sendEmail({
     bookingId: b.id, kind: 'team:guests',
     to: host.email, businessId: business.id, subject: `Guests changed: ${b.name || b.email} · ${T.formatDateTime(Date.parse(b.start_utc), business.timezone, { weekday: 'short', month: 'short', year: undefined })}`,
-    html: layout(business, { heading: `${b.name || b.email} ${change} ${email}`, body: rows([['Event', et?.name], ['When', T.formatDateTime(Date.parse(b.start_utc), business.timezone)], ['Guests', guestsOf(b).join(', ') || 'None']]), cta: { label: 'Open in dashboard', url: B.linkFor(business, '/app#/bookings') } }),
+    html: layout(business, { heading: `${b.name || b.email} ${change} ${email}`, body: rows([['Event', et?.name], ['When', T.formatDateTime(Date.parse(b.start_utc), business.timezone)], ['Guests', guestsOf(b).join(', ') || 'None']]), cta: et?.vendor_id ? { label: 'See your appointments', url: B.linkFor(business, '/partner') } : { label: 'Open in dashboard', url: B.linkFor(business, '/app#/bookings') } }),
   });
 }
 
@@ -499,7 +513,7 @@ async function sendReminders() {
     // Automations are written to the customer and carry their manage link, so guests never get
     // those. This plain reminder is theirs, whichever way the customer is reminded.
     await sendGuestEmails('reminder', b, guestsOf(b));
-    if (handled.has(b.business_id)) continue;
+    if (handled.has(b.business_id) || et?.vendor_id) continue;
     await sendEmail({
       bookingId: b.id, kind: 'reminder',
       to: b.email, businessId: business.id, fromName: business.name, replyTo: business.email,
@@ -521,7 +535,8 @@ async function sendHostReminders({ now = Date.now() } = {}) {
     // Claim it first, so an overlapping run can never remind twice.
     if (!db.run('UPDATE bookings SET host_push_reminder_at = ? WHERE id = ? AND host_push_reminder_at IS NULL', new Date(now).toISOString(), b.id).changes) continue;
     if (b.is_resource || Date.parse(b.created_at.replace(' ', 'T') + 'Z') > now - 10 * 60000) continue;
-    const { et, business } = bookingView(b);
+    const { et, business, vendor } = bookingView(b);
+    if (vendor) continue;
     const mins = Math.max(1, Math.round((Date.parse(b.start_utc) - now) / 60000));
     const r = await PUSH.notifyUsers([b.host_user_id], 'reminders', {
       title: `${cap(nounOf(et))} in ${mins} minute${mins === 1 ? '' : 's'}`,
@@ -533,4 +548,4 @@ async function sendHostReminders({ now = Date.now() } = {}) {
   return { sent };
 }
 
-module.exports = { sendHostReminders, createBooking, cancelBooking, deleteBookings, rescheduleBooking, overlapping, reassignBooking, addGuests, removeGuest, guestsAllowed, guestsOf, alwaysOf, sanitizeInvitees, MAX_ALWAYS, nounOf, MAX_GUESTS, sendReminders, hydrateEt, bookingPayload, bookingView, validateContact };
+module.exports = { summaryOf, shownAs, sendHostReminders, createBooking, cancelBooking, deleteBookings, rescheduleBooking, overlapping, reassignBooking, addGuests, removeGuest, guestsAllowed, guestsOf, alwaysOf, sanitizeInvitees, MAX_ALWAYS, nounOf, MAX_GUESTS, sendReminders, hydrateEt, bookingPayload, bookingView, validateContact };

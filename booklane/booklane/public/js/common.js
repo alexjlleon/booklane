@@ -124,6 +124,11 @@
   // The brand kit says whether a logo sits in a coloured tile or is shown as it is.
   BL.logoClass = (b) => (((b.settings || {}).brand || {}).logo_style === 'plain' ? 'biz-logo plain' : 'biz-logo');
   BL.logo = (b) => b.logo_url ? `<div class="${BL.logoClass(b)}"><img src="${BL.esc(b.logo_url)}" alt=""></div>` : `<div class="biz-logo">${BL.esc((b.name || '?').trim().charAt(0).toUpperCase())}</div>`;
+  // Two names on one page: the company and the vendor whose calendar it is.
+  BL.cobrand = (b, p) => {
+    const mark = (x, brand) => (x.logo_url ? `<img src="${BL.esc(x.logo_url)}" alt="${BL.esc(x.name)}">` : `<span class="cb-letter"${/^#[0-9a-f]{6}$/i.test(brand || '') ? ` style="background:${brand}"` : ''}>${BL.esc((x.name || '?').trim().charAt(0).toUpperCase())}</span>`);
+    return `<div class="cobrand"><div class="cb-marks" aria-hidden="true">${mark(b)}<span class="cb-plus">+</span>${mark(p, p.brand_color)}</div><div class="cb-names">${BL.esc(b.name)} <span>with</span> ${BL.esc(p.name)}</div></div>`;
+  };
   BL.powered = () => BL.data.embed ? '' : `<div class="powered">Scheduling by ${BL.esc(BL.data.appName || 'Availvo')} · <a href="/privacy">Privacy</a></div>`;
 
   BL.fieldErrors = (root, details) => {

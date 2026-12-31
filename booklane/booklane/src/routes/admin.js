@@ -51,7 +51,7 @@ const pageDenied = (req, et, verb) => (!isSenior(req) ? 'You do not have permiss
 
 function meResponse(req) {
   const cur = req.membership ? B.byId(req.membership.id) : null;
-  return { user: req.user, platform_admin: isPlatformAdmin(req.user), business: req.membership ? { ...req.membership, access: cur.access, live: B.isLive(cur), suspended: !!cur.suspended_at, custom_domain: cur.custom_domain || null, public_base: B.baseFor(cur), page_url: B.pageUrl(cur, '') } : null, businesses: req.memberships || [],
+  return { partner: !req.impersonator && require('../services/vendors').isPartner(req.user.id), user: req.user, platform_admin: isPlatformAdmin(req.user), business: req.membership ? { ...req.membership, access: cur.access, live: B.isLive(cur), suspended: !!cur.suspended_at, custom_domain: cur.custom_domain || null, public_base: B.baseFor(cur), page_url: B.pageUrl(cur, '') } : null, businesses: req.memberships || [],
     calendar_alerts: require('../services/calendar-health').problemsFor(req.user.id, req.membership),
     acting_as: req.impersonator ? { by: { id: req.impersonator.id, name: req.impersonator.name }, expires_at: req.session.expires_at } : null,
     app: { base_url: baseUrl(), calendars: Object.fromEntries(Object.entries(calendars.PROVIDERS).map(([k, p]) => [k, { label: p.label, configured: calendars.isConfigured(k) }])), email_provider: appConfig.get('RESEND_API_KEY') ? 'resend' : 'log' } };
@@ -537,7 +537,7 @@ module.exports = function adminRoutes(app) {
     requireRole('host')(req);
     const l = getLead(req);
     const b = req.body || {};
-    const STATUSES = ['partial', 'booked', 'quoted', 'contract_requested', 'callback_requested', 'contacted', 'won', 'lost'];
+    const STATUSES = ['partial', 'new', 'booked', 'quoted', 'contract_requested', 'callback_requested', 'contacted', 'won', 'lost'];
     if (b.status !== undefined) {
       if (!STATUSES.includes(b.status)) throw new HttpError(422, 'Unknown status');
       db.run('UPDATE leads SET status = ? WHERE id = ?', b.status, l.id);
@@ -588,9 +588,16 @@ module.exports = function adminRoutes(app) {
     requireRole('admin')(req);
     const l = getLead(req);
     const q = db.get('SELECT * FROM quotes WHERE lead_id = ? ORDER BY id DESC LIMIT 1', l.id);
-    const r = await pushToBoothBook(B.byId(bid(req)), l, q, { test: false });
-    if (r.skipped) throw new HttpError(422, 'Turn on the BoothBook integration in Settings first');
-    return r;
+    const business = B.byId(bid(req));
+    const r = await pushToBoothBook(business, l, q, { test: false });
+    if (!r.skipped) return r;
+    // No direct BoothBook connection: send it the way sales leads go (the company's webhook).
+    const CRM = require('../services/crm-leads');
+    if (!CRM.destinations(business).length) throw new HttpError(422, 'Turn on the BoothBook integration or the lead.sales webhook in Settings first');
+    const booking = db.get("SELECT * FROM bookings WHERE lead_id = ? AND status = 'confirmed' ORDER BY id DESC LIMIT 1", l.id);
+    const sent = await CRM.send(business, l, { kind: booking ? 'booking' : l.status === 'partial' ? 'partial' : l.source === 'quote' ? 'quote' : 'form', booking, force: true });
+    const w = (sent.results || {}).webhook || {};
+    return { ok: !!sent.ok, status: w.status, error: sent.ok ? undefined : (w.error || sent.error || 'The CRM did not accept it') };
   });
 
   // ---------- Bookings ----------
@@ -607,7 +614,7 @@ module.exports = function adminRoutes(app) {
     const hostId = req.query.mine === '1' ? Number(req.user.id) : (req.query.host ? int(req.query.host, 0) : 0);
     const mine = hostId ? ' AND b.host_user_id = ' + Number(hostId) : '';
     return db.all(`SELECT b.id, b.token, b.start_utc, b.end_utc, b.invitee_tz, b.name, b.email, b.phone, b.location, b.status, b.outcome, b.answers, b.guests, b.always_invited, b.cancel_reason, b.deleted_at, b.deleted_from, b.lead_id, b.external_events,
-        b.host_user_id, b.start_utc < ? is_past, e.name event_name, e.color, u.name host FROM bookings b LEFT JOIN event_types e ON e.id = b.event_type_id LEFT JOIN users u ON u.id = b.host_user_id
+        b.host_user_id, b.start_utc < ? is_past, e.vendor_id, e.name event_name, e.color, u.name host FROM bookings b LEFT JOIN event_types e ON e.id = b.event_type_id LEFT JOIN users u ON u.id = b.host_user_id
       WHERE b.business_id = ? AND ${cond}${mine} ORDER BY b.start_utc ${order} LIMIT 300`, now, bid(req), now)
       .map((r) => ({ ...r, answers: db.json(r.answers, {}), guests: db.json(r.guests, []), always_invited: db.json(r.always_invited, []), synced: db.json(r.external_events, []).length > 0, external_events: undefined }));
   });
@@ -885,6 +892,8 @@ module.exports = function adminRoutes(app) {
     const h = BK.hydrateEt(et);
     return { ...h, active: !!et.active, hosts: hostRows.map((r) => r.user_id),
       style: FSTYLE.bookingStyle(h.settings), has_look: !!(h.settings && h.settings.style),
+      // Whether bookings of this page go to the CRM as sales leads, and what 'automatic' works out to.
+      crm: (() => { const CRM = require('../services/crm-leads'); const own = (h.settings || {}).crm_lead; return { sales: CRM.pageIsSales(h), choice: own === true ? 'yes' : own === false ? 'no' : 'auto', auto: CRM.pageIsSales({ ...h, settings: {} }) }; })(),
       host_priorities: Object.fromEntries(hostRows.map((r) => [r.user_id, PRIORITY_NAME[r.priority] || 'medium'])),
       bookings_30d: db.get("SELECT COUNT(*) c FROM bookings WHERE event_type_id = ? AND created_at >= datetime('now','-30 days')", et.id).c };
   }
@@ -924,6 +933,9 @@ module.exports = function adminRoutes(app) {
   });
   function saveEventType(req, existing) {
     const b = { ...(req.body || {}) };
+    // A vendor's page can have its questions and look edited here. Who takes it, where, how long and
+    // whether it is open come from the vendor.
+    if (existing?.vendor_id) for (const k of ['hosts', 'host_priorities', 'assignment', 'owner_user_id', 'owner_locked', 'name', 'slug', 'active', 'location_type', 'location_value', 'location_options', 'duration_min', 'noun', 'crm_lead']) delete b[k];
     // Someone's own page: they are its one host, and it cannot hand bookings to another page's
     // calendar. Whatever the form sent about either is dropped rather than refused.
     const personal = !isAdmin(req);
@@ -970,7 +982,7 @@ module.exports = function adminRoutes(app) {
     }
     // Page-level display choices live in settings. Only what this save sends is changed, so a
     // screen that does not know about a setting never resets it.
-    if (b.show_progress !== undefined || b.allow_guests !== undefined || b.book_button !== undefined || b.noun !== undefined || b.guest_label !== undefined || b.style !== undefined || b.always_invite !== undefined) {
+    if (b.show_progress !== undefined || b.allow_guests !== undefined || b.book_button !== undefined || b.noun !== undefined || b.guest_label !== undefined || b.style !== undefined || b.always_invite !== undefined || b.crm_lead !== undefined) {
       const settings = existing ? db.json(existing.settings, {}) : {};
       if (b.show_progress !== undefined) settings.show_progress = bool(b.show_progress);
       if (b.allow_guests !== undefined) settings.allow_guests = bool(b.allow_guests);
@@ -980,6 +992,8 @@ module.exports = function adminRoutes(app) {
       if (b.guest_label !== undefined) settings.guest_label = clampStr(String(b.guest_label || '').trim(), 60);
       // The business's own people who go on every booking of this page. Never sent to the public page.
       if (b.always_invite !== undefined) settings.always_invite = BK.sanitizeInvitees(b.always_invite);
+      // Sales page or not, for the CRM. 'auto' (or null) goes back to deciding by how the page is filed.
+      if (b.crm_lead !== undefined) { if (b.crm_lead === null || b.crm_lead === 'auto' || b.crm_lead === '') delete settings.crm_lead; else settings.crm_lead = b.crm_lead === 'yes' || bool(b.crm_lead); }
       // The page's look. null goes back to the original booking-page look.
       if (b.style !== undefined) { if (b.style && typeof b.style === 'object') settings.style = FSTYLE.sanitizeStyle(b.style); else delete settings.style; }
       f.settings = JSON.stringify(settings);
@@ -1040,6 +1054,7 @@ module.exports = function adminRoutes(app) {
     const businessId = bid(req);
     const src = db.get('SELECT * FROM event_types WHERE id = ? AND business_id = ?', int(req.params.id), businessId);
     if (!src) throw new HttpError(404, 'Not found');
+    if (src.vendor_id) throw new HttpError(409, 'This page belongs to a vendor. Add another vendor under Vendors instead.');
     if ((src.kind || 'call') === 'session') throw new HttpError(409, `"${src.name}" is a session, so it is copied under Sessions & markets rather than here.`);
     const personal = !isAdmin(req);
     const first = String(req.user.name || '').trim().split(/\s+/)[0];
@@ -1071,6 +1086,7 @@ module.exports = function adminRoutes(app) {
     const et = db.get('SELECT * FROM event_types WHERE id = ? AND business_id = ?', int(req.params.id), bid(req));
     if (!et) throw new HttpError(404, 'Not found');
     if (!canEditPage(req, et)) throw new HttpError(403, pageDenied(req, et, 'delete'));
+    if (et.vendor_id) throw new HttpError(409, 'This page belongs to a vendor. Remove the vendor under Vendors instead.');
     const r = db.run('DELETE FROM event_types WHERE id = ? AND business_id = ?', et.id, bid(req));
     if (!r.changes) throw new HttpError(404, 'Not found');
     return { ok: true };
@@ -1442,6 +1458,8 @@ module.exports = function adminRoutes(app) {
       question_types: FORMS.Q_TYPES,
       templates: FORMS.templateList(),
       defaults: FORMS.FORM_SETTINGS,
+      // What a form with no list of its own falls back to, and whether this company can text at all.
+      notify: { team_emails: B.teamEmails(b), can_text: B.canText(b) && require('../lib/sms').configured(b.id) },
       // Everything the style editor needs to offer, so the browser never guesses at a list.
       styles: {
         layouts: FSTYLE.LAYOUTS.map((id) => Object.assign({ id }, FSTYLE.LAYOUT_INFO[id], { defaults: FSTYLE.defaultsFor(id) })),
@@ -1462,7 +1480,9 @@ module.exports = function adminRoutes(app) {
     if (!name) throw new HttpError(422, 'Give the form a name', { name: 'Required' });
     const steps = body.steps !== undefined ? FORMS.sanitizeSteps(body.steps, b) : (existing ? db.json(existing.steps, []) : []);
     const incoming = (body.settings && typeof body.settings === 'object') ? body.settings : {};
-    const settings = deepMerge(existing ? db.json(existing.settings, {}) : {}, incoming);
+    const settings = FORMS.sanitizeNotify(deepMerge(existing ? db.json(existing.settings, {}) : {}, incoming));
+    if (settings.notify !== undefined) settings.notify = bool(settings.notify);
+    if (settings.crm_lead !== undefined) settings.crm_lead = bool(settings.crm_lead);
     // A style is saved whole, not merged, so switching layout cannot leave the old one's leftovers.
     if (incoming.style !== undefined) settings.style = FSTYLE.sanitizeStyle(incoming.style);
     else if (settings.style) settings.style = FSTYLE.sanitizeStyle(settings.style);
@@ -1775,6 +1795,16 @@ module.exports = function adminRoutes(app) {
     a.service_match, a.match_mode, a.skip_if_rebooked, a.subject, a.body_html, a.sms_body, sort + 1, a.team_id, a.skip_if_late || 0, a.calls_only || 0,
     a.attachment_url || null, a.attachment_name || null, a.attachment_on || 'both');
     return MSG.listAutomations(bid(req)).find((x) => x.id === lastId);
+  });
+
+  // Bookings made before an automation was added do not have it queued. This adds it to the
+  // upcoming ones it applies to; anything whose send time has passed is left out.
+  app.post('/api/admin/automations/:id/queue-existing', (req) => {
+    requireRole('admin')(req);
+    const a = getAutomation(req);
+    if (!['before', 'after'].includes(a.trigger)) throw new HttpError(422, 'Only messages timed before or after the appointment can be added to bookings already made.');
+    if (!a.active) throw new HttpError(422, 'Switch this automation on and save it first.');
+    return MSG.queueForExisting(a);
   });
 
   // ---------- Shared templates (the same library for every company) ----------

@@ -80,7 +80,11 @@ function crossings() {
     bookings_on_another_companys_customer: count(`SELECT COUNT(*) c FROM bookings b JOIN leads l ON l.id = b.lead_id WHERE l.business_id != b.business_id`),
     upcoming_bookings_with_someone_not_on_the_team: count(`SELECT COUNT(*) c FROM bookings b
       WHERE b.status = 'confirmed' AND b.start_utc > ? AND b.host_user_id IS NOT NULL
-        AND NOT EXISTS (SELECT 1 FROM memberships m WHERE m.user_id = b.host_user_id AND m.business_id = b.business_id)`, now),
+        AND NOT EXISTS (SELECT 1 FROM memberships m WHERE m.user_id = b.host_user_id AND m.business_id = b.business_id)
+        AND NOT EXISTS (SELECT 1 FROM event_types e WHERE e.id = b.event_type_id AND e.vendor_id IS NOT NULL)`, now),
+    // A vendor is an outsider on purpose, but only ever on a page of the company that added them.
+    vendor_pages_of_another_company: count(`SELECT COUNT(*) c FROM event_types e LEFT JOIN vendors v ON v.id = e.vendor_id
+      WHERE e.vendor_id IS NOT NULL AND (v.id IS NULL OR v.business_id != e.business_id)`),
     // People.
     page_hosts_not_on_the_team: count(`SELECT COUNT(*) c FROM event_type_hosts h JOIN event_types e ON e.id = h.event_type_id
       WHERE NOT EXISTS (SELECT 1 FROM memberships m WHERE m.user_id = h.user_id AND m.business_id = e.business_id)`),

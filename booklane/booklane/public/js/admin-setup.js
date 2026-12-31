@@ -17,7 +17,7 @@
       const slug = A.me.business.slug;
       // A session is booked on a market calendar and has no "Pick a time" step of its own, so the
       // rules on this screen can never save it. It belongs to Sessions & markets.
-      const pages = d.event_types.filter((e) => (e.kind || 'call') !== 'session');
+      const pages = d.event_types.filter((e) => (e.kind || 'call') !== 'session' && !e.vendor_id);
       return `<div class="topbar"><div><h1>Booking pages</h1><div class="sub">Each call type gets its own link, steps and scheduling rules.${d.can_create && d.personal_only ? ' As senior staff you can make pages of your own: your link, your calendar, to hand out to customers.' : ''}</div></div>
         <div class="tools">${d.can_create ? `<a class="btn btn-primary" href="#/event-types/new">${d.personal_only ? '+ New page of my own' : '+ New call type'}</a>` : ''}</div></div>
         ${pages.length ? `<div class="card-list">${pages.map((et) => `<div class="et-card"><div class="top" style="background:${esc(et.color)}"></div><div class="body">
@@ -90,6 +90,7 @@
       return `<div class="topbar"><div><a href="#/event-types" class="small">← Booking pages</a><h1 style="margin-top:6px">${isNew ? 'New call type' : esc(et.name)}</h1></div>
         <div class="tools">${!isNew ? '<button class="btn btn-danger btn-sm" data-del>Delete</button>' : ''}<button class="btn btn-primary" data-save>Save</button></div></div>
         <div id="et-err"></div>
+        ${et.vendor_id ? '<div class="warn-box" style="margin-bottom:14px"><b>This is a vendor\'s page.</b> Change its questions and its look here. The name, address, length, hours and whether it is open come from <a href="#/vendors">Vendors</a> and are not changed by saving here.</div>' : ''}
         <div class="cols-2"><div class="stack">
           <div class="panel" id="basics"><h2>Basics</h2><p class="desc">What customers see at the top of the page.</p>
             <div class="grid-2">${A.field('Name', A.input('name', et.name, 'placeholder="Discovery call"'))}${A.field('Link', `<div class="copy-row"><span class="small muted" style="white-space:nowrap">/${esc(A.me.business.slug)}/</span>${A.input('slug', et.slug, 'placeholder="auto"')}</div>`)}</div>
@@ -104,6 +105,7 @@
             ${A.field('What to call this meeting', `<input class="input" data-bind="noun" maxlength="24" value="${esc((et.settings && et.settings.noun) || '')}" placeholder="call">`, 'One or two words, like tour, consultation or tasting. Customers see it on their booking page and in emails: Your upcoming tour, Cancel this tour. Leave it empty and a page named Tour, Consultation or Tasting uses that word; anything else says call. In your own messages, the merge field {{meeting}} fills it in.')}
             ${A.toggle('active', et.active, 'Page is live')}
             ${A.toggle('allow_guests', !(et.settings && et.settings.allow_guests === false), 'Let customers invite guests')}
+            ${et.kind === 'session' ? '' : A.field('Send to BoothBook as a sales lead', A.select('crm_lead', (et.crm && et.crm.choice) || 'auto', { auto: et.crm ? `Automatic (${et.crm.auto ? 'yes, this is a sales page' : 'no, this is not a sales page'})` : 'Automatic', yes: 'Yes, always', no: 'No, never' }), 'Anyone who books this page, or starts to and leaves their details, goes to your CRM as a lead (once per person). Automatic sends every page except ones filed under a planning or client team. Needs the CRM connected on Settings, Integrations.')}
             ${A.field('Guest invite heading', `<input class="input" data-bind="guest_label" maxlength="60" value="${esc((et.settings && et.settings.guest_label) || '')}" placeholder="Invite someone to this call">`, 'Shown above the guest box on the customer\'s booking page, like Invite someone to your consultation. Leave it empty for Invite someone to this call.')}
             <div class="panel" id="always-invite" style="padding:12px;margin:14px 0 0;background:var(--bg-soft)">
               <div class="panel-head" style="margin-bottom:8px"><div><b>Always invite</b><p class="desc" style="margin:0">Your own people who should be on every booking from this page. They are added to the calendar event and get the booking, reschedule and cancellation emails. Customers never see this list.</p></div>

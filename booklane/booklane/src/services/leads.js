@@ -130,6 +130,8 @@ async function processAbandoned() {
         });
       }
       await sendWebhook(business, 'lead.partial', leadPayload(lead), lead.id);
+      // Someone who started a sales form or a sales booking and left is still a lead for the CRM.
+      { const CRM = require('./crm-leads'); if (CRM.leadIsSales(lead)) await CRM.send(business, lead, { kind: 'partial' }); }
     }
     if (s.send_recovery_email && lead.email && !lead.recovery_sent_at && idleMin >= s.recovery_delay_min) {
       await sendRecoveryEmail(business, lead);

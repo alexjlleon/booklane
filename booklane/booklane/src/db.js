@@ -262,6 +262,46 @@ CREATE TABLE IF NOT EXISTS push_devices (
   last_error TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')), last_seen_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_push_devices_user ON push_devices (user_id);
+-- Events people RSVP to: an open house, a tasting day. One date, many guests, which is what makes it
+-- different from a booking page (many dates, one customer each).
+CREATE TABLE IF NOT EXISTS rsvp_events (
+  id INTEGER PRIMARY KEY, business_id INTEGER NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+  slug TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'other',
+  summary TEXT, details TEXT, image_url TEXT,
+  start_utc TEXT NOT NULL, end_utc TEXT NOT NULL, timezone TEXT NOT NULL,
+  venue TEXT, address TEXT, capacity INTEGER NOT NULL DEFAULT 0,
+  settings TEXT NOT NULL DEFAULT '{}', status TEXT NOT NULL DEFAULT 'draft', -- draft | live | cancelled
+  door_token TEXT NOT NULL UNIQUE,               -- the QR code at the entrance
+  seq INTEGER NOT NULL DEFAULT 0,                -- goes up when guests are told about a change
+  cancel_note TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')), updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (business_id, slug)
+);
+CREATE INDEX IF NOT EXISTS idx_rsvp_events ON rsvp_events (business_id, start_utc);
+CREATE TABLE IF NOT EXISTS rsvp_guests (
+  id INTEGER PRIMARY KEY, business_id INTEGER NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+  event_id INTEGER NOT NULL REFERENCES rsvp_events(id) ON DELETE CASCADE,
+  lead_id INTEGER REFERENCES leads(id) ON DELETE SET NULL, token TEXT NOT NULL UNIQUE,
+  first_name TEXT, last_name TEXT, email TEXT, phone TEXT, sms_consent INTEGER NOT NULL DEFAULT 0,
+  party_size INTEGER NOT NULL DEFAULT 1, answers TEXT NOT NULL DEFAULT '{}', note TEXT,
+  status TEXT NOT NULL DEFAULT 'going',          -- going | waitlist | cancelled
+  source TEXT NOT NULL DEFAULT 'page',           -- page | team | door
+  checked_in_at TEXT, checked_in_by TEXT, arrived INTEGER,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_rsvp_guests ON rsvp_guests (event_id, status);
+-- Every message to a guest. The unique key stops a second job run from sending one twice.
+CREATE TABLE IF NOT EXISTS rsvp_sends (
+  id INTEGER PRIMARY KEY, business_id INTEGER NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+  event_id INTEGER NOT NULL REFERENCES rsvp_events(id) ON DELETE CASCADE,
+  guest_id INTEGER NOT NULL REFERENCES rsvp_guests(id) ON DELETE CASCADE,
+  key TEXT NOT NULL, channel TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'queued',         -- queued | sent | skipped | failed
+  attempts INTEGER NOT NULL DEFAULT 0, error TEXT, sent_at TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (guest_id, key, channel)
+);
+CREATE INDEX IF NOT EXISTS idx_rsvp_sends ON rsvp_sends (status, id);
 `;
 raw.exec(SCHEMA);
 // Lightweight migrations for databases created by earlier versions
@@ -399,6 +439,13 @@ for (const sql of [
   'CREATE INDEX IF NOT EXISTS idx_email_log_booking ON email_log (booking_id)',
   'ALTER TABLE sms_log ADD COLUMN booking_id INTEGER',
   'ALTER TABLE sms_log ADD COLUMN kind TEXT',
+  // Sales leads sent to the company's CRM (services/crm-leads): when, as what, and how many tries.
+  'ALTER TABLE leads ADD COLUMN crm_sent_at TEXT',
+  'ALTER TABLE leads ADD COLUMN crm_kind TEXT',
+  'ALTER TABLE leads ADD COLUMN crm_booking_id INTEGER',
+  'ALTER TABLE leads ADD COLUMN crm_attempts INTEGER',
+  'ALTER TABLE leads ADD COLUMN crm_last_try TEXT',
+  'ALTER TABLE leads ADD COLUMN crm_dup_of INTEGER',
   'CREATE INDEX IF NOT EXISTS idx_sms_log_booking ON sms_log (booking_id)',
   // The link in the after-call text to the host: one tap answers how the call went. Replies to a
   // company's number may go to another app, so the answer cannot depend on a reply reaching us.
@@ -410,6 +457,34 @@ for (const sql of [
   // automation's name at the time, and the appointment time it was sent for.
   'ALTER TABLE scheduled_messages ADD COLUMN automation_name TEXT',
   'ALTER TABLE scheduled_messages ADD COLUMN for_start TEXT',
+  // Outside vendors (a caterer) whose own calendar customers book through this company, see
+  // services/vendors.js. A vendor has a login but no membership: nothing under /api/admin that is
+  // about a company answers to them.
+  `CREATE TABLE IF NOT EXISTS vendors (
+    id INTEGER PRIMARY KEY, business_id INTEGER NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+    user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    event_type_id INTEGER REFERENCES event_types(id) ON DELETE SET NULL,
+    name TEXT NOT NULL, category TEXT, contact_name TEXT, phone TEXT, address TEXT, website TEXT,
+    blurb TEXT, logo_url TEXT, brand_color TEXT, meeting TEXT NOT NULL DEFAULT 'tasting', menus TEXT NOT NULL DEFAULT '[]',
+    active INTEGER NOT NULL DEFAULT 1, accepting INTEGER NOT NULL DEFAULT 0, hours_set INTEGER NOT NULL DEFAULT 0,
+    invite_token TEXT, invited_at TEXT, accepted_at TEXT, archived_at TEXT, sort INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')))`,
+  'CREATE INDEX IF NOT EXISTS idx_vendors_business ON vendors (business_id)',
+  'CREATE INDEX IF NOT EXISTS idx_vendors_user ON vendors (user_id)',
+  'ALTER TABLE event_types ADD COLUMN vendor_id INTEGER',
+  // What the vendor said afterwards. One per booking; the token is the link they are sent.
+  `CREATE TABLE IF NOT EXISTS vendor_recaps (
+    booking_id INTEGER PRIMARY KEY REFERENCES bookings(id) ON DELETE CASCADE,
+    vendor_id INTEGER, token TEXT NOT NULL UNIQUE, data TEXT NOT NULL DEFAULT '{}',
+    submitted_at TEXT, updated_at TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')))`,
+  // Each reminder goes once per appointment time, so moving a booking lets them go out again.
+  `CREATE TABLE IF NOT EXISTS vendor_messages (
+    id INTEGER PRIMARY KEY, booking_id INTEGER NOT NULL REFERENCES bookings(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL, audience TEXT NOT NULL, channel TEXT NOT NULL, for_start TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'sending', error TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (booking_id, kind, audience, channel, for_start))`,
+  // Where a calendar sign-in goes back to when it did not start in the dashboard ('partner').
+  'ALTER TABLE oauth_states ADD COLUMN return_to TEXT',
 ]) { try { raw.exec(sql); } catch { /* column already exists */ } }
 
 // Booklane no longer takes payments. Drop what the shop, the paid sessions and the card providers

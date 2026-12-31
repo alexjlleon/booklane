@@ -14,6 +14,7 @@ const S = require('../services/scheduling');
 const Q = require('../services/quotes');
 const BK = require('../services/bookings');
 const SESS = require('../services/sessions');
+const VENDORS = require('../services/vendors');
 const FORMS = require('../services/forms');
 const FSTYLE = require('../services/form-style');
 const UP = require('../services/uploads');
@@ -100,7 +101,7 @@ function stepsWithRoutes(b, et) {
 
 // Company pages only. Someone's own page (owner_user_id) is reached by its link, which they hand
 // out themselves; it is not advertised on the company's list of pages.
-const activeEventTypes = (b) => db.all('SELECT * FROM event_types WHERE business_id = ? AND active = 1 AND owner_user_id IS NULL ORDER BY sort, id', b.id).map(BK.hydrateEt);
+const activeEventTypes = (b) => db.all('SELECT * FROM event_types WHERE business_id = ? AND active = 1 AND owner_user_id IS NULL AND vendor_id IS NULL ORDER BY sort, id', b.id).map(BK.hydrateEt);
 /**
  * What the public page needs: the pages themselves, and the same pages gathered under their type
  * headings in the order the admin put them in.
@@ -115,11 +116,20 @@ function publicBookingPages(b) {
   return { eventTypes: pages, bookingGroups: ORG.groupByType(b.id, pages) };
 }
 
+const partnerOf = (et) => { const v = et && et.vendor_id ? VENDORS.byId(et.vendor_id) : null; return v ? VENDORS.publicVendor(v) : null; };
+/** The central page: every vendor this company's customers can book. */
+function vendorsPage(b, req, res) {
+  const v = b.settings.vendors;
+  const title = v.page_title || 'Book your vendors';
+  res.html(page({ title: `${title} · ${b.name}`, description: v.page_intro || b.settings.tagline, business: b, embed: bool(req.query.embed), scripts: ['common.js', 'vendors.js'],
+    data: { business: publicBusiness(b), title, intro: v.page_intro, vendors: VENDORS.directory(b) } }));
+}
+
 /** Everything booking.js needs for one page. The admin's Look preview uses it too. */
 function bookingPageData(b, et) {
   let services = [];
   try { services = Q.catalog(b.id).map((s) => s.name); } catch { /* ignore */ }
-  return { business: publicBusiness(b), eventType: Object.assign(publicEventType(et), { steps: stepsWithRoutes(b, et) }), serviceNames: services };
+  return { business: publicBusiness(b), partner: partnerOf(et), eventType: Object.assign(publicEventType(et), { steps: stepsWithRoutes(b, et) }), serviceNames: services };
 }
 
 module.exports = function publicRoutes(app) {
@@ -135,13 +145,15 @@ module.exports = function publicRoutes(app) {
     const b = getBusiness(req.params.slug);
     if (!b.settings.quote.enabled) throw new HttpError(404, 'Quotes are not enabled');
     const callEt = b.settings.quote.call_event_type_id ? db.get('SELECT slug FROM event_types WHERE id = ? AND business_id = ? AND active = 1', b.settings.quote.call_event_type_id, b.id) : null;
-    const fallbackEt = callEt || db.get('SELECT slug FROM event_types WHERE business_id = ? AND active = 1 AND owner_user_id IS NULL ORDER BY sort, id LIMIT 1', b.id);
+    const fallbackEt = callEt || db.get('SELECT slug FROM event_types WHERE business_id = ? AND active = 1 AND owner_user_id IS NULL AND vendor_id IS NULL ORDER BY sort, id LIMIT 1', b.id);
     res.html(page({ title: `${b.settings.quote.title} · ${b.name}`, description: b.settings.quote.intro, business: b, embed: bool(req.query.embed), scripts: ['pricing.js', 'common.js', 'quote.js'],
       data: { business: publicBusiness(b), catalog: Q.catalog(b.id), callEventSlug: fallbackEt?.slug || null } }));
   });
 
   app.get('/b/:slug/:event', (req, res) => {
     const b = getBusiness(req.params.slug);
+    // /<company>/vendors is the central page, unless the company has a page of its own by that name.
+    if (req.params.event === 'vendors' && !db.get("SELECT 1 x FROM event_types WHERE business_id = ? AND slug = 'vendors' AND active = 1", b.id)) return vendorsPage(b, req, res);
     const et = getEventType(b, req.params.event);
     const style = FSTYLE.bookingStyle(et.settings);
     const fonts = FSTYLE.styleFontLinks(style);
@@ -319,7 +331,7 @@ module.exports = function publicRoutes(app) {
     const q = Q.byToken(req.params.token);
     if (!q) throw new HttpError(404, 'Quote not found');
     const b = B.byId(q.business_id);
-    const callEt = b.settings.quote.call_event_type_id ? db.get('SELECT slug FROM event_types WHERE id = ? AND business_id = ? AND active = 1', b.settings.quote.call_event_type_id, b.id) : db.get('SELECT slug FROM event_types WHERE business_id = ? AND active = 1 AND owner_user_id IS NULL ORDER BY sort, id LIMIT 1', b.id);
+    const callEt = b.settings.quote.call_event_type_id ? db.get('SELECT slug FROM event_types WHERE id = ? AND business_id = ? AND active = 1', b.settings.quote.call_event_type_id, b.id) : db.get('SELECT slug FROM event_types WHERE business_id = ? AND active = 1 AND owner_user_id IS NULL AND vendor_id IS NULL ORDER BY sort, id LIMIT 1', b.id);
     res.set('X-Robots-Tag', 'noindex');
     res.html(page({ title: `Your quote · ${b.name}`, business: b, scripts: ['pricing.js', 'common.js', 'quote-view.js'],
       data: { business: publicBusiness(b), quote: Q.publicQuote(q, b), catalog: Q.catalog(b.id), callEventSlug: callEt?.slug || null } }));
@@ -329,9 +341,10 @@ module.exports = function publicRoutes(app) {
     const bk = db.get("SELECT * FROM bookings WHERE token = ? AND status != 'deleted'", req.params.token);
     if (!bk) throw new HttpError(404, 'Booking not found');
     const { et, business, host } = BK.bookingView(bk);
+    const partner = partnerOf(et);
     res.set('X-Robots-Tag', 'noindex');
     res.html(page({ title: `Your booking · ${business.name}`, business, scripts: ['common.js', 'scheduler.js', 'manage.js'],
-      data: { business: publicBusiness(business), eventType: et ? publicEventType(et) : null, booking: bookingPublic(bk, et, business, host), reschedule: bool(req.query.reschedule) } }));
+      data: { business: publicBusiness(business), partner, eventType: et ? publicEventType(et) : null, booking: bookingPublic(bk, et, business, host), reschedule: bool(req.query.reschedule) } }));
   });
 
   // ---------- The host's one-tap answer to "how did the call go?" ----------
@@ -369,9 +382,9 @@ module.exports = function publicRoutes(app) {
   function bookingPublic(bk, et, business, host) {
     const start = Date.parse(bk.start_utc), end = Date.parse(bk.end_utc);
     const noun = BK.nounOf(et);
-    const summary = `${et?.name || noun.charAt(0).toUpperCase() + noun.slice(1)} with ${business.name}`;
+    const summary = BK.summaryOf(et, business, noun);
     return { token: bk.token, status: bk.status, start: bk.start_utc, end: bk.end_utc, timezone: bk.invitee_tz, name: bk.name, email: bk.email, location: bk.location,
-      host: host?.name, event_name: et?.name, noun, duration_min: et?.duration_min, cancel_reason: bk.cancel_reason,
+      host: partnerOf(et)?.name || host?.name, event_name: et?.name, noun, duration_min: et?.duration_min, cancel_reason: bk.cancel_reason,
       guests: BK.guestsOf(bk), guests_allowed: BK.guestsAllowed(et), guest_label: et?.kind === 'session' ? (et.settings?.session?.guest_label || 'Invite someone to this session') : (et?.settings?.guest_label || ''), max_guests: BK.MAX_GUESTS, is_past: start < Date.now(),
       google_link: googleCalendarLink({ start, end, summary, location: bk.location, description: B.linkFor(business, `/booking/${bk.token}`) }), ics_url: `/api/public/bookings/${bk.token}/ics` };
   }
@@ -445,7 +458,7 @@ module.exports = function publicRoutes(app) {
     if (!bk) throw new HttpError(404, 'Not found');
     const { et, business, host } = BK.bookingView(bk);
     res.set('Content-Disposition', 'attachment; filename="booking.ics"');
-    res.text(buildIcs({ guests: BK.guestsOf(bk), uid: `booking-${bk.id}-${bk.token.slice(0, 8)}@booklane`, start: Date.parse(bk.start_utc), end: Date.parse(bk.end_utc), summary: `${et?.name || 'Call'} with ${business.name}`,
+    res.text(buildIcs({ guests: BK.guestsOf(bk), uid: `booking-${bk.id}-${bk.token.slice(0, 8)}@booklane`, start: Date.parse(bk.start_utc), end: Date.parse(bk.end_utc), summary: BK.summaryOf(et, business, 'call'),
       description: B.linkFor(business, `/booking/${bk.token}`), location: bk.location, organizerName: business.name, organizerEmail: host?.email, attendeeName: bk.name, attendeeEmail: bk.email, method: 'PUBLISH', cancelled: bk.status === 'cancelled' }), 'text/calendar; charset=utf-8');
   });
 

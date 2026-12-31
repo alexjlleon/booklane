@@ -360,6 +360,8 @@
       <div class="panel stack">
         ${A.toggle('active', a ? a.active : false, 'Switched on — send this automatically')}
         <div class="small muted">Changing the wording updates everything still waiting to send. Changing the timing or conditions drops anything already queued for this automation; bookings made afterwards use the new version.</div>
+        ${a && a.active && ['before', 'after'].includes(a.trigger) ? `<div><button type="button" class="btn btn-ghost" data-queue-existing>Add to bookings already made</button>
+          <div class="small muted" style="margin-top:6px">Bookings made before this was added or changed do not have it. This queues it for the upcoming ones it applies to, and leaves out any that are too close.</div></div>` : ''}
       </div>
 
       <div class="row between" style="margin-top:16px">
@@ -489,6 +491,17 @@
           if (saved && saved.requeued_note) A.toast(saved.requeued_note);
           A.closeDrawer(); A.render();
         } catch (err) { A.showErrors(el, err.details); }
+      });
+
+      const existing = $('[data-queue-existing]', el);
+      if (existing) existing.addEventListener('click', async () => {
+        if (!confirm(`Add "${a.name}" to upcoming bookings already made? It uses the last saved version.`)) return;
+        existing.disabled = true;
+        try {
+          const r = await A.guard(() => api('POST', `/automations/${a.id}/queue-existing`), null);
+          A.closeDrawer(); await A.render();
+          A.toast(r.bookings ? `Added to ${r.bookings} upcoming booking${r.bookings === 1 ? '' : 's'}` : 'Nothing to add: every upcoming booking has it, does not match, or is too close');
+        } catch (e) { existing.disabled = false; }
       });
 
       const del = $('[data-del]', el);
