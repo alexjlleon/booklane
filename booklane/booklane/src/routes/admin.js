@@ -537,7 +537,7 @@ module.exports = function adminRoutes(app) {
     requireRole('host')(req);
     const l = getLead(req);
     const b = req.body || {};
-    const STATUSES = ['partial', 'booked', 'quoted', 'contract_requested', 'callback_requested', 'contacted', 'won', 'lost'];
+    const STATUSES = ['partial', 'new', 'booked', 'quoted', 'contract_requested', 'callback_requested', 'contacted', 'won', 'lost'];
     if (b.status !== undefined) {
       if (!STATUSES.includes(b.status)) throw new HttpError(422, 'Unknown status');
       db.run('UPDATE leads SET status = ? WHERE id = ?', b.status, l.id);

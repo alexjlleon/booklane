@@ -73,7 +73,7 @@ function destinations(business) {
 }
 
 const first = (a, ...keys) => { for (const k of keys) { const v = a[k]; if (v !== undefined && v !== null && v !== '' && !(Array.isArray(v) && !v.length)) return Array.isArray(v) ? v.join(', ') : String(v); } return ''; };
-const WHAT = { form: 'Form submitted', booking: 'Call booked', partial: 'Started and did not finish', quote: 'Quote built' };
+const WHAT = { form: 'Form submitted', booking: 'Call booked', partial: 'Started and did not finish', quote: 'Quote built', rsvp: 'Signed up for an event' };
 
 function payloadFor(business, lead, { kind, booking, sourceName }) {
   const answers = db.json(lead.answers, {});
@@ -84,7 +84,7 @@ function payloadFor(business, lead, { kind, booking, sourceName }) {
   const when = booking ? T.formatDateTime(Date.parse(booking.start_utc), business.timezone) : '';
   const summary = kind === 'booking' ? `Booked ${et ? et.name : 'a call'} for ${when}${host ? ` with ${host.name}` : ''}`
     : kind === 'partial' ? `Started ${source} and left at step ${lead.max_step_index + 1} of ${lead.step_total || '?'}`
-      : kind === 'quote' ? 'Built a quote' : `Sent ${source}`;
+      : kind === 'quote' ? 'Built a quote' : kind === 'rsvp' ? `Signed up for ${source}` : `Sent ${source}`;
   const used = new Set(['form', 'event_date', 'wedding_date', 'event_type', 'venue', 'venue_or_city', 'guests', 'services', 'interest']);
   const admin = B.linkFor(business, `/app#/leads/${lead.id}`);
   const notes = [

@@ -371,3 +371,16 @@ html.in-app { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
   .msg-when { grid-column: 1 / -1; }
   .msg-when br { display: none; }
 }
+
+/* ---------- Events: guest list and check-in ---------- */
+.ev-stats { grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); }
+.ev-row { display: flex; align-items: center; gap: 12px; padding: 12px 20px; margin: 0 -20px; border-top: 1px solid var(--line); }
+.ev-row.in { background: #f2faf5; }
+.ev-row .who { flex: 1; min-width: 0; background: none; border: 0; text-align: left; padding: 0; cursor: pointer; overflow-wrap: anywhere; }
+.ev-row .btn { flex: none; min-height: 44px; }
+.ev-find { font-size: 16px; }
+.ev-q { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) auto auto; gap: 8px; align-items: center; }
+.ev-q .opts { grid-column: 1 / -1; }
+.ev-qr { max-width: 220px; margin: 0 auto; } .ev-qr svg { display: block; width: 100%; }
+.ev-thumb { width: 100%; max-height: 180px; object-fit: cover; border-radius: 12px; }
+@media (max-width: 640px) { .ev-q { grid-template-columns: 1fr auto auto; } .ev-q input[data-k="label"] { grid-column: 1 / -1; } }
